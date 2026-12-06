@@ -8,6 +8,15 @@ from typing import Any, Literal
 import httpx
 import jwt
 
+from beta_mcp_core.gateway import (
+    STATEMENT_ERROR_HEADER,
+    STATEMENT_HEADER,
+    STATEMENT_STALE,
+    GatewayDoor,
+    StatementError,
+    StatementStale,
+)
+
 ACCESS_ASSERTION_HEADER = "cf-access-jwt-assertion"
 _DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
 
@@ -48,6 +57,8 @@ class AccessIdentity:
     subject: str
     email: str | None
     kind: Literal["human", "service"]
+    # True when the email comes from a gateway statement, not from the Access assertion.
+    via_gateway: bool = False
 
     @property
     def actor_id(self) -> str:
@@ -235,14 +246,43 @@ class AccessVerifier:
 
 
 class AccessMiddleware:
-    """Fail closed on every HTTP route except the literal health URL."""
+    """Fail closed on every HTTP route except the literal health URL.
+
+    With a `gateway` door, the gateway's own Access service token is admitted only with a
+    valid statement, as the person the statement names. That check comes before the
+    service-token allowlist, so the gateway token is never a service caller, listed or not.
+    """
 
     def __init__(self, app, *, verifier: AccessVerifier, allowed_domain: str,
-                 service_tokens: tuple[str, ...] = ()) -> None:
+                 service_tokens: tuple[str, ...] = (),
+                 gateway: GatewayDoor | None = None) -> None:
+        if gateway is not None and not isinstance(gateway, GatewayDoor):
+            raise ValueError("gateway must be a GatewayDoor")
         self.app = app
         self.verifier = verifier
         self.allowed_domain = allowed_domain.lower()
         self.service_tokens = frozenset(service_tokens)
+        self.gateway = gateway
+
+    def _through_gateway(self, scope, identity: AccessIdentity) -> AccessIdentity:
+        """The person a gateway call is for. Raises unless exactly one valid statement came."""
+        name = STATEMENT_HEADER.lower().encode("ascii")
+        statements = [value for key, value in scope.get("headers", []) if key.lower() == name]
+        if len(statements) != 1:
+            raise StatementError("the gateway token came without exactly one statement")
+        # build_asgi_app installs this middleware on the outer app and on the MCP app, so one
+        # request passes the same door twice. The second pass reuses the first's answer:
+        # a statement must not count as a replay of itself.
+        state = scope.setdefault("state", {})
+        checked = state.get("gateway_statement")
+        if checked is not None and checked[0] is self.gateway and checked[1] == statements[0]:
+            return checked[2]
+        email = self.gateway.email(statements[0].decode("ascii"),
+                                   allowed_domain=self.allowed_domain)
+        person = AccessIdentity(subject=identity.subject, email=email, kind="human",
+                                via_gateway=True)
+        state["gateway_statement"] = (self.gateway, statements[0], person)
+        return person
 
     async def __call__(self, scope, receive, send):
         from starlette.responses import JSONResponse
@@ -263,16 +303,33 @@ class AccessMiddleware:
             if len(headers) != 1 or not headers[0] or len(headers[0]) > 32768:
                 raise AccessAuthError("denied")
             identity = await self.verifier.verify(headers[0].decode("ascii"))
-            if identity.kind == "human":
+            door = self.gateway
+            if (door is not None and identity.kind == "service"
+                    and identity.subject == door.client_id):
+                identity = self._through_gateway(scope, identity)
+            elif door is not None and door.statement_only:
+                raise AccessAuthError("denied")
+            elif identity.kind == "human":
                 if (identity.email.count("@") != 1
                         or identity.email.rsplit("@", 1)[1] != self.allowed_domain):
                     raise AccessAuthError("denied")
             elif identity.subject not in self.service_tokens:
                 raise AccessAuthError("denied")
+        except StatementStale as stale:
+            structlog.get_logger().warning("gateway_statement_refused", reason=str(stale))
+            await JSONResponse({"error": STATEMENT_STALE}, status_code=401,
+                               headers={STATEMENT_ERROR_HEADER: STATEMENT_STALE},
+                               )(scope, receive, send)
+            return
+        except StatementError as refused:
+            structlog.get_logger().warning("gateway_statement_refused", reason=str(refused))
+            await JSONResponse({"error": "Unauthorized"}, status_code=401)(scope, receive, send)
+            return
         except (AccessAuthError, UnicodeError):
             await JSONResponse({"error": "Unauthorized"}, status_code=401)(scope, receive, send)
             return
         scope.setdefault("state", {})["access_identity"] = identity
-        structlog.get_logger().info("access_authenticated", actor=identity.actor_id,
-                                    identity_kind=identity.kind)
+        structlog.get_logger().info(
+            "access_authenticated", actor=identity.actor_id, identity_kind=identity.kind,
+            **({"via_gateway": True} if identity.via_gateway else {}))
         await self.app(scope, receive, send)

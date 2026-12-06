@@ -5,7 +5,9 @@ Import these in a server's tests so every server checks the contract with the sa
 - :func:`assert_valid_envelope` on each tool's answer, with the answer the unmodified server
   gave as ``baseline`` to prove no existing field lost its name or type;
 - :func:`assert_tool_surface` once, to keep tool names, schemas and descriptions from changing
-  or growing unnoticed.
+  or growing unnoticed;
+- :class:`StatementSigner` to sign gateway statements with a throwaway key, for a server's
+  own gateway door tests.
 
 Plain ``assert`` only, so this module needs no test framework at runtime.
 """
@@ -20,7 +22,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives.asymmetric import ec
+
 from beta_mcp_core.envelope import ERROR_CODES, MAX_RESPONSE_TOKENS, estimate_tokens
+from beta_mcp_core.gateway import STATEMENT_HEADER, public_jwk, sign_statement
 
 SOURCE_FIELDS = {
     "id": str,
@@ -183,3 +188,30 @@ def assert_tool_surface(
         "the tool surface changed; if on purpose, re-record with UPDATE_TOOL_SNAPSHOT=1 and "
         "review the diff"
     )
+
+
+class StatementSigner:
+    """A stand-in for the gateway in tests: signs statements with a key made on the spot.
+
+    ``keys`` is the value for ``GATEWAY_STATEMENT_KEYS`` (or the ``gateway_statement_keys``
+    setting) of the server under test. Never use it outside tests: the key lives only in
+    this object.
+    """
+
+    def __init__(self, audience: str, *, kid: str = "test") -> None:
+        self.audience = audience
+        self.kid = kid
+        self.private_key = ec.generate_private_key(ec.SECP256R1())
+
+    @property
+    def keys(self) -> dict[str, dict[str, str]]:
+        return {self.kid: public_jwk(self.private_key)}
+
+    def sign(self, email: str, **overrides: Any) -> str:
+        """A statement for ``email``. Overrides: ``audience``, ``kid``, ``lifetime``, ``now``,
+        ``jti``. Sign one per HTTP request, since each is accepted once."""
+        values = {"kid": self.kid, "audience": self.audience, **overrides}
+        return sign_statement(self.private_key, email=email, **values)
+
+    def headers(self, email: str, **overrides: Any) -> dict[str, str]:
+        return {STATEMENT_HEADER: self.sign(email, **overrides)}

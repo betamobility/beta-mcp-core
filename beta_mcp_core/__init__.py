@@ -12,6 +12,15 @@ from beta_mcp_core.auth import (
 from beta_mcp_core.branding import BETA_ICON_URL, BETA_WEBSITE_URL, apply_beta_branding, beta_icons
 from beta_mcp_core.cache import Stamped, StampedCache, stamped_cache, ttl_cache
 from beta_mcp_core.db import close_pool, create_pool, parse_pooler_dsn
+from beta_mcp_core.gateway import (
+    GatewayDoor,
+    ReplayCache,
+    StatementError,
+    StatementStale,
+    load_statement_keys,
+    sign_statement,
+    verify_statement,
+)
 from beta_mcp_core.identity import get_caller
 from beta_mcp_core.paths import McpPathAliasMiddleware, normalize_mcp_paths
 from beta_mcp_core.settings import McpBaseSettings
@@ -22,8 +31,12 @@ __all__ = [
     "BETA_ICON_URL",
     "BETA_WEBSITE_URL",
     "DomainGuardGoogleProvider",
+    "GatewayDoor",
     "McpBaseSettings",
     "McpPathAliasMiddleware",
+    "ReplayCache",
+    "StatementError",
+    "StatementStale",
     "apply_beta_branding",
     "beta_icons",
     "build_asgi_app",
@@ -32,14 +45,17 @@ __all__ = [
     "close_pool",
     "create_pool",
     "get_caller",
+    "load_statement_keys",
     "normalize_mcp_paths",
     "parse_pooler_dsn",
     "resolve_identity",
     "run",
+    "sign_statement",
     "Stamped",
     "StampedCache",
     "stamped_cache",
     "ttl_cache",
+    "verify_statement",
 ]
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
