@@ -107,6 +107,29 @@ def test_gateway_door_from_env(monkeypatch, statement_keys):
     assert list(settings.gateway_statement_keys) == ["2026-12-06"]
 
 
+def test_empty_gateway_variables_are_the_same_as_unset(monkeypatch):
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "test.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "one")
+    for name in ("GATEWAY_ACCESS_CLIENT_ID", "GATEWAY_STATEMENT_KEYS",
+                 "GATEWAY_STATEMENT_AUDIENCE", "GATEWAY_STATEMENT_ONLY"):
+        monkeypatch.setenv(name, "")
+    settings = McpBaseSettings()
+    assert settings.gateway_statement_keys == {}
+    assert settings.gateway_statement_only is False
+    assert settings.gateway_enabled is False
+
+
+@pytest.mark.parametrize("raw", ["not json", "[]", '"text"', '{"k": "not a jwk"}'])
+def test_unreadable_statement_keys_in_the_environment_are_rejected(monkeypatch, raw):
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "test.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "one")
+    monkeypatch.setenv("GATEWAY_ACCESS_CLIENT_ID", "gateway.access")
+    monkeypatch.setenv("GATEWAY_STATEMENT_AUDIENCE", "test-mcp.betamobility.ai")
+    monkeypatch.setenv("GATEWAY_STATEMENT_KEYS", raw)
+    with pytest.raises(Exception, match="gateway_statement_keys|GATEWAY_STATEMENT_KEYS"):
+        McpBaseSettings()
+
+
 @pytest.mark.parametrize("change, reason", [
     ({"gateway_statement_keys": {}}, "must be set together"),
     ({"gateway_statement_audience": ""}, "must be set together"),

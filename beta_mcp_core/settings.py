@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import re
 from typing import Any
 
 from beta_mcp_core.access import AccessConfig
 from beta_mcp_core.gateway import load_statement_keys
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,7 +28,8 @@ class McpBaseSettings(BaseSettings):
     cf_access_aud: str = ""
     cf_access_service_tokens: tuple[str, ...] = ()
     gateway_access_client_id: str = ""
-    gateway_statement_keys: dict[str, dict[str, Any]] = {}
+    # `| str` lets an empty GATEWAY_STATEMENT_KEYS reach the validator below as "unset".
+    gateway_statement_keys: dict[str, dict[str, Any]] | str = {}
     gateway_statement_audience: str = ""
     gateway_statement_only: bool = False
     google_client_id: str = ""
@@ -40,6 +42,26 @@ class McpBaseSettings(BaseSettings):
     database_url: str = ""
     port: int = 8000
     token_expiry_seconds: int = 3600
+
+    @field_validator("gateway_statement_keys", mode="before")
+    @classmethod
+    def _statement_keys_from_text(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        if not value.strip():
+            return {}
+        try:
+            keys = json.loads(value)
+        except ValueError:
+            raise ValueError("GATEWAY_STATEMENT_KEYS is not JSON") from None
+        if not isinstance(keys, dict):
+            raise ValueError("GATEWAY_STATEMENT_KEYS must be a JSON object of kid to public JWK")
+        return keys
+
+    @field_validator("gateway_statement_only", mode="before")
+    @classmethod
+    def _empty_statement_only_is_false(cls, value: Any) -> Any:
+        return False if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def _auth_config_all_or_none(self) -> "McpBaseSettings":

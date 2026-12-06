@@ -77,6 +77,7 @@ first three settings below, on top of Access mode; the fourth is optional:
 | `GATEWAY_STATEMENT_ONLY` | `true` admits nothing except the gateway token with a statement: no human Access identity, no allowlisted service token. For the gateway service itself. Default `false`. |
 
 All four are empty by default, and then nothing differs from a server without the door.
+A variable set to an empty string counts as unset.
 Naming the gateway token without keys and audience, or outside Access mode, fails when the
 settings load, so the server does not start. So does keys and audience without the gateway
 token in Access mode: the token would then be judged by the service allowlist alone.
