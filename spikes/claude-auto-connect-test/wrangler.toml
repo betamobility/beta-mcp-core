@@ -29,4 +29,4 @@ ALLOWED_DOMAIN = "betamobility.io"
 CLAUDE_ISSUER = "https://identity.anthropic.com/issuers/iss_xtmd5654i5a5fl2ftgnhep"
 # TODO(deploy): the Google OAuth web client id (not secret). Redirect URI to register at Google:
 # https://mcp-auto-connect-test.betamobility.ai/auth/callback
-GOOGLE_CLIENT_ID = "TODO_REPLACE_WITH_GOOGLE_CLIENT_ID"
+GOOGLE_CLIENT_ID = "737842559091-839qha74njtsfb6qiapdeqgk7qp3d68l.apps.googleusercontent.com"
