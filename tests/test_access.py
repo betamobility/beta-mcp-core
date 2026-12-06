@@ -216,3 +216,269 @@ async def test_google_mode_from_env_still_serves_authenticated_tools(monkeypatch
                 headers={"Authorization": "Bearer test-machine"},
                 httpx_client_factory=factory)) as client:
             assert (await client.call_tool("whoami")).data == "mcp-service"
+
+
+# ---- the gateway door -------------------------------------------------------------------
+
+GATEWAY = "gateway.access"
+STATEMENT_AUDIENCE = "access-test-mcp.betamobility.ai"
+UNAUTHORIZED = {"error": "Unauthorized"}
+STALE = {"error": "statement_stale"}
+
+
+def gateway_assertion(key, client_id=GATEWAY):
+    return assertion(key, sub="", email=None, common_name=client_id, aud=AUD)
+
+
+def door_app(keys, signer, *, service_tokens=("machine.access",), statement_only=False,
+             extra_keys=None):
+    from beta_mcp_core.gateway import GatewayDoor, load_statement_keys
+
+    async def identity(request):
+        found = request.state.access_identity
+        return JSONResponse({"caller": found.actor_id, "kind": found.kind,
+                             "via_gateway": found.via_gateway})
+    async def health(request):
+        return JSONResponse({"ok": True})
+    inner = Starlette(routes=[Route("/mcp", identity), Route("/health", health)])
+    door = GatewayDoor(client_id=GATEWAY, audience=STATEMENT_AUDIENCE,
+                       keys=load_statement_keys({**signer.keys, **(extra_keys or {})}),
+                       statement_only=statement_only)
+    return AccessMiddleware(inner, verifier=verifier(keys), allowed_domain="betamobility.io",
+                            service_tokens=service_tokens, gateway=door)
+
+
+@pytest.fixture
+def signer():
+    from beta_mcp_core.testing import StatementSigner
+    return StatementSigner(STATEMENT_AUDIENCE)
+
+
+def through_gateway(keys, statement=None):
+    headers = {"Cf-Access-Jwt-Assertion": gateway_assertion(keys[0])}
+    if statement is not None:
+        headers["X-Gateway-Statement"] = statement
+    return headers
+
+
+def test_gateway_token_with_a_valid_statement_is_the_statements_person(keys, signer):
+    response = TestClient(door_app(keys, signer)).get(
+        "/mcp", headers=through_gateway(keys, signer.sign("Partner@BetaMobility.io")))
+    assert response.status_code == 200
+    assert response.json() == {"caller": "partner@betamobility.io", "kind": "human",
+                               "via_gateway": True}
+
+
+@pytest.mark.parametrize("service_tokens", [("machine.access",), ("machine.access", GATEWAY)])
+def test_gateway_token_without_a_statement_is_refused_even_when_allowlisted(
+        keys, signer, service_tokens):
+    client = TestClient(door_app(keys, signer, service_tokens=service_tokens))
+    for headers in [through_gateway(keys), through_gateway(keys, ""),
+                    through_gateway(keys, "not-a-statement")]:
+        response = client.get("/mcp", headers=headers)
+        assert response.status_code == 401
+        assert response.json() == UNAUTHORIZED
+
+
+def test_gateway_token_with_two_statement_headers_is_refused(keys, signer):
+    response = TestClient(door_app(keys, signer)).get("/mcp", headers=[
+        ("Cf-Access-Jwt-Assertion", gateway_assertion(keys[0])),
+        ("X-Gateway-Statement", signer.sign("one@betamobility.io")),
+        ("X-Gateway-Statement", signer.sign("two@betamobility.io")),
+    ])
+    assert response.status_code == 401
+    assert response.json() == UNAUTHORIZED
+
+
+def refused_statements(signer):
+    from beta_mcp_core.testing import StatementSigner
+    now = int(time.time())
+    return {
+        "wrong audience": signer.sign("p@betamobility.io", audience="other-mcp.betamobility.ai"),
+        "unknown kid": signer.sign("p@betamobility.io", kid="unknown"),
+        "another key": StatementSigner(STATEMENT_AUDIENCE, kid=signer.kid).sign("p@betamobility.io"),
+        "lifetime over 120 s": jwt.encode(
+            {"email": "p@betamobility.io", "aud": STATEMENT_AUDIENCE, "iat": now,
+             "exp": now + 121, "jti": "long"},
+            signer.private_key, algorithm="ES256", headers={"kid": signer.kid}),
+        "future iat": signer.sign("p@betamobility.io", now=now + 30),
+        "outside the domain": signer.sign("p@evilbetamobility.io"),
+    }
+
+
+@pytest.mark.parametrize("case", ["wrong audience", "unknown kid", "another key",
+                                  "lifetime over 120 s", "future iat", "outside the domain"])
+def test_gateway_token_with_a_refused_statement_gets_the_constant_denial(keys, signer, case):
+    response = TestClient(door_app(keys, signer, service_tokens=(GATEWAY,))).get(
+        "/mcp", headers=through_gateway(keys, refused_statements(signer)[case]))
+    assert response.status_code == 401
+    assert response.json() == UNAUTHORIZED
+    assert "x-gateway-statement-error" not in response.headers
+
+
+def test_an_expired_statement_gets_the_retry_error(keys, signer):
+    response = TestClient(door_app(keys, signer)).get(
+        "/mcp", headers=through_gateway(keys, signer.sign("p@betamobility.io",
+                                                          now=time.time() - 300)))
+    assert response.status_code == 401
+    assert response.json() == STALE
+    assert response.headers["x-gateway-statement-error"] == "statement_stale"
+
+
+def test_a_repeated_statement_gets_the_retry_error_and_a_fresh_one_passes(keys, signer):
+    client = TestClient(door_app(keys, signer))
+    statement = signer.sign("p@betamobility.io")
+    assert client.get("/mcp", headers=through_gateway(keys, statement)).status_code == 200
+    second = client.get("/mcp", headers=through_gateway(keys, statement))
+    assert second.status_code == 401
+    assert second.json() == STALE
+    assert second.headers["x-gateway-statement-error"] == "statement_stale"
+    fresh = client.get("/mcp", headers=through_gateway(keys, signer.sign("p@betamobility.io")))
+    assert fresh.json()["caller"] == "p@betamobility.io"
+
+
+def test_a_statement_beside_any_other_identity_is_ignored(keys, signer):
+    client = TestClient(door_app(keys, signer))
+    statement = signer.sign("someone-else@betamobility.io")
+    human = client.get("/mcp", headers={
+        "Cf-Access-Jwt-Assertion": assertion(keys[0]), "X-Gateway-Statement": statement})
+    machine = client.get("/mcp", headers={
+        "Cf-Access-Jwt-Assertion": gateway_assertion(keys[0], "machine.access"),
+        "X-Gateway-Statement": statement})
+    unlisted = client.get("/mcp", headers={
+        "Cf-Access-Jwt-Assertion": gateway_assertion(keys[0], "unlisted.access"),
+        "X-Gateway-Statement": statement})
+    outsider = client.get("/mcp", headers={
+        "Cf-Access-Jwt-Assertion": assertion(keys[0], email="person@evilbetamobility.io"),
+        "X-Gateway-Statement": statement})
+    assert human.json() == {"caller": "person@betamobility.io", "kind": "human",
+                            "via_gateway": False}
+    assert machine.json() == {"caller": "machine.access", "kind": "service",
+                              "via_gateway": False}
+    assert unlisted.status_code == outsider.status_code == 401
+    # The ignored statement was never read, so it is still unused.
+    assert client.get("/mcp", headers=through_gateway(keys, statement)).json()["caller"] == (
+        "someone-else@betamobility.io")
+
+
+def test_a_statement_alone_is_refused(keys, signer):
+    response = TestClient(door_app(keys, signer)).get(
+        "/mcp", headers={"X-Gateway-Statement": signer.sign("p@betamobility.io")})
+    assert response.status_code == 401
+    assert response.json() == UNAUTHORIZED
+
+
+def test_statement_only_mode_refuses_humans_and_allowlisted_service_tokens(keys, signer):
+    client = TestClient(door_app(keys, signer, statement_only=True))
+    human = client.get("/mcp", headers={"Cf-Access-Jwt-Assertion": assertion(keys[0])})
+    machine = client.get("/mcp", headers={
+        "Cf-Access-Jwt-Assertion": gateway_assertion(keys[0], "machine.access")})
+    for response in (human, machine, client.get("/mcp", headers=through_gateway(keys))):
+        assert response.status_code == 401
+        assert response.json() == UNAUTHORIZED
+    admitted = client.get("/mcp", headers=through_gateway(keys, signer.sign("p@betamobility.io")))
+    assert admitted.json() == {"caller": "p@betamobility.io", "kind": "human",
+                               "via_gateway": True}
+    assert client.get("/health").status_code == 200
+
+
+def test_statements_signed_with_either_of_two_configured_keys_pass(keys, signer):
+    from beta_mcp_core.testing import StatementSigner
+    incoming = StatementSigner(STATEMENT_AUDIENCE, kid="2027-12-06")
+    client = TestClient(door_app(keys, signer, extra_keys=incoming.keys))
+    for key in (signer, incoming):
+        response = client.get("/mcp", headers=through_gateway(keys, key.sign("p@betamobility.io")))
+        assert response.json()["caller"] == "p@betamobility.io"
+
+
+def gateway_settings(signer, **extra):
+    from beta_mcp_core.settings import McpBaseSettings
+    values = dict(cf_access_team_domain=TEAM, cf_access_aud=AUD,
+                  cf_access_service_tokens=("machine.access",),
+                  gateway_access_client_id=GATEWAY, gateway_statement_keys=signer.keys,
+                  gateway_statement_audience=STATEMENT_AUDIENCE)
+    values.update(extra)
+    return McpBaseSettings(**values)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("statement_only", [False, True])
+async def test_real_fastmcp_request_through_the_gateway_door(keys, signer, monkeypatch,
+                                                             statement_only):
+    from fastmcp import Client, FastMCP
+    from fastmcp.client.transports import StreamableHttpTransport
+    from beta_mcp_core.app import build_asgi_app
+    from beta_mcp_core.identity import get_caller
+    import beta_mcp_core.app as app_module
+
+    monkeypatch.setattr(app_module, "AccessVerifier", lambda config: verifier(keys))
+    mcp = FastMCP("gateway-door-test")
+    @mcp.tool
+    def whoami() -> str:
+        return get_caller()
+    application = build_asgi_app(
+        mcp, settings=gateway_settings(signer, gateway_statement_only=statement_only))
+
+    sent = []
+    async def sign_each_request(request):
+        # One statement per HTTP request, as the gateway signs them.
+        request.headers["X-Gateway-Statement"] = signer.sign("Partner@BetaMobility.io")
+        sent.append(request.headers["X-Gateway-Statement"])
+    def factory(sign=True, **kwargs):
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=application), **kwargs)
+        if sign:
+            client.event_hooks["request"].append(sign_each_request)
+        return client
+    gateway = {"Cf-Access-Jwt-Assertion": gateway_assertion(keys[0])}
+    async with application.router.lifespan_context(application):
+        async with Client(StreamableHttpTransport("http://test/mcp", headers=gateway,
+                                                  httpx_client_factory=factory)) as client:
+            assert (await client.call_tool("whoami")).data == "partner@betamobility.io"
+            assert (await client.call_tool("whoami")).data == "partner@betamobility.io"
+        assert len(sent) > 2
+        async with factory(sign=False, base_url="http://test") as http:
+            bare = await http.post("/mcp", headers=gateway, json={})
+            assert (bare.status_code, bare.json()) == (401, UNAUTHORIZED)
+            replayed = await http.post("/mcp", headers={**gateway, "X-Gateway-Statement": sent[0]},
+                                       json={})
+            assert (replayed.status_code, replayed.json()) == (401, STALE)
+            machine = await http.post("/mcp", json={}, headers={
+                "Cf-Access-Jwt-Assertion": gateway_assertion(keys[0], "machine.access")})
+            assert (machine.status_code == 401) is statement_only
+
+
+def test_build_asgi_app_installs_no_door_without_gateway_settings(keys, monkeypatch):
+    from fastmcp import FastMCP
+    from beta_mcp_core.app import build_asgi_app
+    from beta_mcp_core.settings import McpBaseSettings
+    import beta_mcp_core.app as app_module
+
+    monkeypatch.setattr(app_module, "AccessVerifier", lambda config: verifier(keys))
+    application = build_asgi_app(FastMCP("no-door"), settings=McpBaseSettings(
+        cf_access_team_domain=TEAM, cf_access_aud=AUD, cf_access_service_tokens=(GATEWAY,)))
+    access = [m for m in application.user_middleware if m.cls is AccessMiddleware]
+    assert len(access) == 1 and access[0].kwargs.get("gateway") is None
+    # With no door, the same client id is an ordinary allowlisted service, as on v0.7.0.
+    with TestClient(application) as client:
+        response = client.post("/mcp", json={}, headers={
+            "Cf-Access-Jwt-Assertion": gateway_assertion(keys[0])})
+    assert response.status_code not in (401, 500)
+
+
+@pytest.mark.parametrize("missing", [
+    {"gateway_statement_keys": {}}, {"gateway_statement_audience": ""},
+    {"gateway_statement_keys": {}, "gateway_statement_audience": ""},
+])
+def test_app_refuses_to_start_when_the_gateway_token_lacks_keys_or_audience(
+        signer, monkeypatch, missing):
+    from fastmcp import FastMCP
+    from pydantic import ValidationError
+    from beta_mcp_core.app import build_asgi_app
+
+    with pytest.raises(ValidationError, match="GATEWAY_"):
+        build_asgi_app(FastMCP("half-door"), settings=gateway_settings(signer, **missing))
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", TEAM)
+    monkeypatch.setenv("CF_ACCESS_AUD", AUD)
+    monkeypatch.setenv("GATEWAY_ACCESS_CLIENT_ID", GATEWAY)
+    with pytest.raises(ValidationError, match="GATEWAY_"):
+        build_asgi_app(FastMCP("half-door-from-env"))

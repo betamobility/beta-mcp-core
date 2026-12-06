@@ -63,6 +63,78 @@ human email must match the allowed domain; machine identities must be listed.
 `get_caller()` reads verified request state. No OAuth metadata or bearer-token
 provider is installed in Access mode. Stateless HTTP is mandatory.
 
+### The gateway door
+
+The Beta MCP gateway signs a person in once and forwards each call with its own Access
+service token plus a statement of who the call is for. A server opens the door with three
+settings, on top of Access mode:
+
+| Setting | Format |
+|---|---|
+| `GATEWAY_ACCESS_CLIENT_ID` | The Client ID (`common_name`, ends in `.access`) of the gateway's Access service token. Not a secret. |
+| `GATEWAY_STATEMENT_KEYS` | A JSON object of `kid` to P-256 public JWK: `{"2026-12-06": {"kty": "EC", "crv": "P-256", "x": "…", "y": "…"}}`. List two keys to overlap an old and a new one during rotation. Public keys only; a private JWK is refused. |
+| `GATEWAY_STATEMENT_AUDIENCE` | The audience statements for this server are signed for, by convention its hostname: `folio-mcp.betamobility.ai`. |
+| `GATEWAY_STATEMENT_ONLY` | `true` admits nothing except the gateway token with a statement: no human Access identity, no allowlisted service token. For the gateway service itself. Default `false`. |
+
+All four are empty by default, and then nothing differs from a server without the door.
+Naming the gateway token without keys and audience, or outside Access mode, fails when the
+settings load, so the server does not start. Keys and audience without a gateway token
+open nothing in Access mode; they exist for a server that checks another credential in
+front of the statement and calls `verify_statement` itself.
+
+The rules, in order:
+
+1. An Access identity that is the gateway token needs exactly one valid statement in the
+   `X-Gateway-Statement` header. The caller is then the statement's lower-cased
+   `@betamobility.io` email, as for a human Access identity: `get_caller()` returns it,
+   and `request.state.access_identity` has `kind == "human"` and `via_gateway == True`.
+2. The gateway token without a valid statement is answered 401. It is never admitted as a
+   service caller, even when its Client ID is also in `CF_ACCESS_SERVICE_TOKENS`.
+3. Any other Access identity is judged as without the door (or refused, with
+   `GATEWAY_STATEMENT_ONLY`). A statement it sends is not read.
+
+A statement is an ES256 JWT: header `{"alg": "ES256", "kid": "<key id>"}`; claims `email`,
+`aud` (one string, equal to the server's audience), `iat`, `exp` and `jti`, all required.
+The door accepts at most 120 seconds between `iat` and `exp`, with 5 seconds of leeway on
+both ends, and each `jti` once. Sign one statement per HTTP request.
+
+An expired or already used statement gets a distinct answer, so the signer can sign a
+fresh one and retry once:
+
+```
+HTTP 401
+X-Gateway-Statement-Error: statement_stale
+{"error": "statement_stale"}
+```
+
+Every other refusal is `401 {"error": "Unauthorized"}` and is final. The reason is in the
+server's log as `gateway_statement_refused`, never in the answer.
+
+Used `jti`s are remembered per process. That is enough because a statement is only read
+from a caller that already holds the gateway's Access token: replaying one needs the
+gateway's own credential.
+
+```python
+from beta_mcp_core.gateway import (
+    ReplayCache, load_statement_keys, public_jwk, sign_statement, verify_statement,
+)
+
+# A Python signer (the gateway service). The private key is a P-256 key or its PEM text.
+statement = sign_statement(private_key, kid="2026-12-06", email="person@betamobility.io",
+                           audience="folio-mcp.betamobility.ai")  # lives 60 s
+public_jwk(private_key)  # the value to publish under its kid in GATEWAY_STATEMENT_KEYS
+
+# A server with its own credential in front of the statement. Check that credential first.
+keys = load_statement_keys(settings.gateway_statement_keys)   # once, at start
+replay = ReplayCache()                                        # once, for the process
+email = verify_statement(statement, keys=keys, audience="folk-mcp.betamobility.ai",
+                         replay=replay)   # raises StatementError; StatementStale = retry
+```
+
+In a server's own tests, `beta_mcp_core.testing.StatementSigner(audience)` signs
+statements with a key made on the spot: `signer.keys` is the settings value and
+`signer.headers(email)` the request header.
+
 ## Deploy scaffold
 
 `scaffold/` contains the non-root, volume-free Access-mode container template.

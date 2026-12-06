@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.8.0
+
+- The gateway door, in the new `beta_mcp_core.gateway` and inside Access mode. A server
+  that names the gateway's Cloudflare Access service token admits that token only with a
+  valid statement in `X-Gateway-Statement`, as the person the statement names:
+  `get_caller()` returns the lower-cased email, exactly as for a human Access identity.
+  The gateway token without a valid statement is answered 401 and is never a service
+  caller, even when it is also listed in `CF_ACCESS_SERVICE_TOKENS`. A statement that
+  arrives with any other identity is not read.
+- Four settings on `McpBaseSettings`, all empty by default:
+  `GATEWAY_ACCESS_CLIENT_ID` (the Client ID of the gateway's Access service token),
+  `GATEWAY_STATEMENT_KEYS` (a JSON object of `kid` to P-256 public JWK; several keys may
+  overlap during rotation), `GATEWAY_STATEMENT_AUDIENCE` (the audience statements must be
+  signed for) and `GATEWAY_STATEMENT_ONLY` (admit nothing but the gateway token with a
+  statement; the gateway service itself runs so). Naming the token without keys and
+  audience, or outside Access mode, makes the settings refuse to load, so the app does not
+  start.
+- A statement is an ES256 JWT with header `kid` and claims `email`, `aud`, `iat`, `exp`
+  and `jti`. The door accepts at most 120 s between `iat` and `exp`, with 5 s leeway, and
+  each `jti` once per process. An expired or already used statement is answered 401 with
+  the body `{"error": "statement_stale"}` and the header
+  `X-Gateway-Statement-Error: statement_stale`: the signer signs a fresh one and retries
+  once. Every other refusal is the usual `{"error": "Unauthorized"}`.
+- `verify_statement(statement, *, keys, audience, replay, allowed_domain, now)` is the
+  same check as a plain function, with `load_statement_keys` and `ReplayCache`, for a
+  server with another credential in front of the statement. `sign_statement` signs for
+  Python signers and defaults to 60 s; `public_jwk` gives a key's entry for
+  `GATEWAY_STATEMENT_KEYS`.
+- `beta_mcp_core.testing.StatementSigner` signs test statements with a throwaway key.
+- `AccessIdentity` has a new field, `via_gateway`, false unless the email came from a
+  statement.
+- With none of the four settings, nothing changes from v0.7.0: no door is installed and
+  the existing Access tests pass unchanged.
+
 ## v0.7.0
 
 - `ToolAnalyticsMiddleware(call_props=...)` adds props derived from each tool call. The
