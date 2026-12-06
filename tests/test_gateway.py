@@ -123,6 +123,24 @@ def test_a_lifetime_of_120_seconds_is_accepted_and_121_is_refused(signer):
     assert not isinstance(caught.value, StatementStale)
 
 
+def test_a_statement_that_expires_at_or_before_its_issue_is_refused(signer):
+    now = int(time.time())
+    for exp in (now, now - 10):
+        with pytest.raises(StatementError) as caught:
+            check(raw_statement(signer, iat=now, exp=exp), signer)
+        assert not isinstance(caught.value, StatementStale)
+
+
+def test_a_correctly_signed_statement_over_the_size_cap_is_refused(signer):
+    under = raw_statement(signer, pad="x" * 2500)
+    assert 3000 < len(under) <= 4096
+    assert check(under, signer) == EMAIL
+    oversized = raw_statement(signer, pad="x" * 5000, jti="raw-big")
+    assert len(oversized) > 4096
+    with pytest.raises(StatementError):
+        check(oversized, signer)
+
+
 def test_a_statement_dated_in_the_future_is_refused(signer):
     later = int(time.time()) + 30
     with pytest.raises(StatementError) as caught:
@@ -149,7 +167,7 @@ def test_a_statement_missing_a_claim_is_refused(signer, claim):
 
 @pytest.mark.parametrize("claims", [
     {"jti": ""}, {"jti": 5}, {"jti": "x" * 129}, {"iat": "now"}, {"exp": True},
-    {"iat": float("nan")},
+    {"iat": float("nan")}, {"iat": 10**400}, {"exp": 10**400},
 ])
 def test_a_statement_with_an_unusable_claim_is_refused(signer, claims):
     with pytest.raises(StatementError):

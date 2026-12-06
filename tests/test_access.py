@@ -280,6 +280,15 @@ def test_gateway_token_without_a_statement_is_refused_even_when_allowlisted(
         assert response.json() == UNAUTHORIZED
 
 
+def test_gateway_token_with_a_non_ascii_statement_is_refused(keys, signer):
+    response = TestClient(door_app(keys, signer)).get("/mcp", headers=[
+        ("Cf-Access-Jwt-Assertion", gateway_assertion(keys[0])),
+        (b"X-Gateway-Statement", "st\u00e5tement".encode("utf-8")),
+    ])
+    assert response.status_code == 401
+    assert response.json() == UNAUTHORIZED
+
+
 def test_gateway_token_with_two_statement_headers_is_refused(keys, signer):
     response = TestClient(door_app(keys, signer)).get("/mcp", headers=[
         ("Cf-Access-Jwt-Assertion", gateway_assertion(keys[0])),

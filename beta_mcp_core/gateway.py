@@ -123,9 +123,15 @@ class ReplayCache:
 
 
 def _seconds(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise StatementError("the statement has unreadable times")
-    return float(value)
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise StatementError("the statement has unreadable times") from None
+    if not math.isfinite(seconds):
+        raise StatementError("the statement has unreadable times")
+    return seconds
 
 
 def _email_in_domain(value: Any, allowed_domain: str) -> str:

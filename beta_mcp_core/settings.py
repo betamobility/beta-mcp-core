@@ -77,6 +77,13 @@ class McpBaseSettings(BaseSettings):
                 load_statement_keys(keys)
             except ValueError as err:
                 raise ValueError(f"GATEWAY_STATEMENT_KEYS cannot be used: {err}") from None
+            if self.access_enabled and not client_id:
+                # Without the token named, the gateway's token would be judged by the
+                # service allowlist alone. In Access mode nothing else reads these two.
+                raise ValueError(
+                    "GATEWAY_STATEMENT_KEYS and GATEWAY_STATEMENT_AUDIENCE need "
+                    "GATEWAY_ACCESS_CLIENT_ID in Access mode"
+                )
         if client_id:
             if client_id != client_id.strip() or not self.access_enabled:
                 raise ValueError(
@@ -93,7 +100,7 @@ class McpBaseSettings(BaseSettings):
 
     @property
     def gateway_enabled(self) -> bool:
-        """True when Access mode has a gateway door; keys and audience alone open nothing."""
+        """True when Access mode has a gateway door."""
         return bool(self.gateway_access_client_id)
 
     @property

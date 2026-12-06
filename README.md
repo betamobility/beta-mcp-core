@@ -66,8 +66,8 @@ provider is installed in Access mode. Stateless HTTP is mandatory.
 ### The gateway door
 
 The Beta MCP gateway signs a person in once and forwards each call with its own Access
-service token plus a statement of who the call is for. A server opens the door with three
-settings, on top of Access mode:
+service token plus a statement of who the call is for. A server opens the door with the
+first three settings below, on top of Access mode; the fourth is optional:
 
 | Setting | Format |
 |---|---|
@@ -78,9 +78,10 @@ settings, on top of Access mode:
 
 All four are empty by default, and then nothing differs from a server without the door.
 Naming the gateway token without keys and audience, or outside Access mode, fails when the
-settings load, so the server does not start. Keys and audience without a gateway token
-open nothing in Access mode; they exist for a server that checks another credential in
-front of the statement and calls `verify_statement` itself.
+settings load, so the server does not start. So does keys and audience without the gateway
+token in Access mode: the token would then be judged by the service allowlist alone.
+Outside Access mode the two may stand alone, for a server that checks another credential
+in front of the statement and calls `verify_statement` itself.
 
 The rules, in order:
 
@@ -108,7 +109,9 @@ X-Gateway-Statement-Error: statement_stale
 ```
 
 Every other refusal is `401 {"error": "Unauthorized"}` and is final. The reason is in the
-server's log as `gateway_statement_refused`, never in the answer.
+server's log as `gateway_statement_refused`, never in the answer. That includes an `iat`
+more than 5 seconds ahead of the server's clock, so a signer needs a synchronised clock:
+signing again does not cure it.
 
 Used `jti`s are remembered per process. That is enough because a statement is only read
 from a caller that already holds the gateway's Access token: replaying one needs the

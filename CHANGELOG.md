@@ -16,7 +16,7 @@
   signed for) and `GATEWAY_STATEMENT_ONLY` (admit nothing but the gateway token with a
   statement; the gateway service itself runs so). Naming the token without keys and
   audience, or outside Access mode, makes the settings refuse to load, so the app does not
-  start.
+  start. So does keys and audience without the token in Access mode.
 - A statement is an ES256 JWT with header `kid` and claims `email`, `aud`, `iat`, `exp`
   and `jti`. The door accepts at most 120 s between `iat` and `exp`, with 5 s leeway, and
   each `jti` once per process. An expired or already used statement is answered 401 with

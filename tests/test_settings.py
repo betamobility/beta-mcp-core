@@ -117,8 +117,9 @@ def test_gateway_door_from_env(monkeypatch, statement_keys):
      "GATEWAY_STATEMENT_KEYS cannot be used"),
     ({"gateway_access_client_id": "gateway.access "}, "GATEWAY_ACCESS_CLIENT_ID must be"),
     ({"gateway_access_client_id": "", "gateway_statement_only": True},
-     "GATEWAY_STATEMENT_ONLY needs GATEWAY_ACCESS_CLIENT_ID"),
+     "need GATEWAY_ACCESS_CLIENT_ID in Access mode"),
     ({"gateway_access_client_id": "", "gateway_statement_audience": ""}, "must be set together"),
+    ({"gateway_access_client_id": ""}, "need GATEWAY_ACCESS_CLIENT_ID in Access mode"),
     ({"gateway_access_client_id": "", "gateway_statement_keys": {}}, "must be set together"),
 ])
 def test_an_incomplete_gateway_door_is_rejected(statement_keys, change, reason):
@@ -138,9 +139,9 @@ def test_statement_only_alone_is_rejected():
         McpBaseSettings(**ACCESS, gateway_statement_only=True)
 
 
-def test_keys_and_audience_alone_configure_no_door(statement_keys):
+def test_keys_and_audience_alone_configure_no_door_outside_access_mode(statement_keys):
     # A server with its own credential check in front of the statement (folk beside Google
-    # sign-in) reads these two; core's Access door stays shut without a designated token.
+    # sign-in) reads these two. In Access mode the pair without a token is refused instead.
     settings = McpBaseSettings(google_client_id="client", google_client_secret="secret",
                                jwt_signing_key="a" * 64, gateway_statement_keys=statement_keys,
                                gateway_statement_audience="folk-mcp.betamobility.ai")
