@@ -26,9 +26,6 @@ class McpBaseSettings(BaseSettings):
     cf_access_team_domain: str = ""
     cf_access_aud: str = ""
     cf_access_service_tokens: tuple[str, ...] = ()
-    # The gateway door (Access mode). GATEWAY_ACCESS_CLIENT_ID is the Client ID of the
-    # gateway's Access service token; GATEWAY_STATEMENT_KEYS is a JSON object of kid to
-    # public JWK; GATEWAY_STATEMENT_AUDIENCE is this server's own statement audience.
     gateway_access_client_id: str = ""
     gateway_statement_keys: dict[str, dict[str, Any]] = {}
     gateway_statement_audience: str = ""

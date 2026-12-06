@@ -101,6 +101,7 @@ class ReplayCache:
             raise ValueError("max_entries must be at least 1")
         self._max_entries = max_entries
         self._seen: dict[str, float] = {}
+        self._next_sweep = 0.0
         self._lock = threading.Lock()
 
     def __len__(self) -> int:
@@ -109,10 +110,11 @@ class ReplayCache:
     def consume(self, jti: str, forget_at: float, now: float) -> None:
         """Remember ``jti`` until ``forget_at``; refuse one already seen, or a full cache."""
         with self._lock:
-            if len(self._seen) >= self._max_entries // 2:
+            if len(self._seen) >= self._max_entries // 2 and now >= self._next_sweep:
+                # At most one sweep a second, so a busy or full cache is not scanned per call.
+                self._next_sweep = now + 1.0
                 for old in [key for key, until in self._seen.items() if until < now]:
                     del self._seen[old]
-            # Held through `forget_at` itself, the last moment the statement is still accepted.
             if jti in self._seen and self._seen[jti] >= now:
                 raise StatementStale("the statement has been used already")
             if len(self._seen) >= self._max_entries:

@@ -316,15 +316,16 @@ class AccessMiddleware:
             elif identity.subject not in self.service_tokens:
                 raise AccessAuthError("denied")
         except StatementStale as stale:
-            # Expired or used before: the one refusal the signer cures by signing again.
             structlog.get_logger().warning("gateway_statement_refused", reason=str(stale))
             await JSONResponse({"error": STATEMENT_STALE}, status_code=401,
                                headers={STATEMENT_ERROR_HEADER: STATEMENT_STALE},
                                )(scope, receive, send)
             return
-        except (AccessAuthError, StatementError, UnicodeError) as denied:
-            if isinstance(denied, StatementError):
-                structlog.get_logger().warning("gateway_statement_refused", reason=str(denied))
+        except StatementError as refused:
+            structlog.get_logger().warning("gateway_statement_refused", reason=str(refused))
+            await JSONResponse({"error": "Unauthorized"}, status_code=401)(scope, receive, send)
+            return
+        except (AccessAuthError, UnicodeError):
             await JSONResponse({"error": "Unauthorized"}, status_code=401)(scope, receive, send)
             return
         scope.setdefault("state", {})["access_identity"] = identity

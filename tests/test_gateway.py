@@ -116,9 +116,10 @@ def test_an_expired_statement_from_another_key_is_not_called_stale(signer):
 
 
 def test_a_lifetime_of_120_seconds_is_accepted_and_121_is_refused(signer):
-    assert check(raw_statement(signer, exp=int(time.time()) + 120), signer) == EMAIL
+    now = int(time.time())
+    assert check(raw_statement(signer, iat=now, exp=now + 120), signer) == EMAIL
     with pytest.raises(StatementError) as caught:
-        check(raw_statement(signer, exp=int(time.time()) + 121), signer)
+        check(raw_statement(signer, iat=now, exp=now + 121, jti="raw-2"), signer)
     assert not isinstance(caught.value, StatementStale)
 
 

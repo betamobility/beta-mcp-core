@@ -107,19 +107,22 @@ def test_gateway_door_from_env(monkeypatch, statement_keys):
     assert list(settings.gateway_statement_keys) == ["2026-12-06"]
 
 
-@pytest.mark.parametrize("change", [
-    {"gateway_statement_keys": {}},
-    {"gateway_statement_audience": ""},
-    {"gateway_statement_audience": "  "},
-    {"gateway_statement_keys": {}, "gateway_statement_audience": ""},
-    {"gateway_statement_keys": {"2026-12-06": {"kty": "EC"}}},
-    {"gateway_access_client_id": "gateway.access "},
-    {"gateway_access_client_id": "", "gateway_statement_only": True},
-    {"gateway_access_client_id": "", "gateway_statement_audience": ""},
-    {"gateway_access_client_id": "", "gateway_statement_keys": {}},
+@pytest.mark.parametrize("change, reason", [
+    ({"gateway_statement_keys": {}}, "must be set together"),
+    ({"gateway_statement_audience": ""}, "must be set together"),
+    ({"gateway_statement_audience": "  "}, "must be set together"),
+    ({"gateway_statement_keys": {}, "gateway_statement_audience": ""},
+     "names a gateway token, so GATEWAY_STATEMENT_KEYS and GATEWAY_STATEMENT_AUDIENCE are"),
+    ({"gateway_statement_keys": {"2026-12-06": {"kty": "EC"}}},
+     "GATEWAY_STATEMENT_KEYS cannot be used"),
+    ({"gateway_access_client_id": "gateway.access "}, "GATEWAY_ACCESS_CLIENT_ID must be"),
+    ({"gateway_access_client_id": "", "gateway_statement_only": True},
+     "GATEWAY_STATEMENT_ONLY needs GATEWAY_ACCESS_CLIENT_ID"),
+    ({"gateway_access_client_id": "", "gateway_statement_audience": ""}, "must be set together"),
+    ({"gateway_access_client_id": "", "gateway_statement_keys": {}}, "must be set together"),
 ])
-def test_an_incomplete_gateway_door_is_rejected(statement_keys, change):
-    with pytest.raises(ValidationError, match="GATEWAY_"):
+def test_an_incomplete_gateway_door_is_rejected(statement_keys, change, reason):
+    with pytest.raises(ValidationError, match=reason):
         McpBaseSettings(**door(statement_keys, **change))
 
 
