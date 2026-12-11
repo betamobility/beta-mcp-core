@@ -233,7 +233,7 @@ def wrap(
     """
     retrieved_at = _iso(now or datetime.now(timezone.utc))
     event_id = current_event_id() or new_event_id()
-    records = [dict(record) for record in sources]
+    records = [_known_source_keys(record) for record in sources]
     dates = [
         {"id": record.get("id"), **{k: record[k] for k in SOURCE_DATES if k in record}}
         for record in records
@@ -248,6 +248,21 @@ def wrap(
     }
 
 
+_SOURCE_KEYS = ("id", "name", "url", "licence", "attribution", "fetched_at", "cached",
+                *SOURCE_DATES)
+
+
+def _known_source_keys(record: Mapping[str, Any]) -> dict[str, Any]:
+    kept = {key: record[key] for key in _SOURCE_KEYS if key in record}
+    for key in SOURCE_DATES:
+        if key in kept:
+            _parse_date(kept[key], key)
+    return kept
+
+
+CLOCK_SKEW = timedelta(minutes=5)
+
+
 def stale_refusal(
     as_of: str | datetime,
     *,
@@ -258,8 +273,9 @@ def stale_refusal(
     """``None`` when ``as_of`` is within ``max_age`` of now; otherwise the refusal to give
     instead of the figures, with ``error_code`` ``stale_data`` and the date.
 
-    A date without a zone is read as UTC. A date that cannot be read is refused, since its
-    age cannot be shown.
+    A date without a zone is read as UTC. A date that cannot be read, or that lies more than
+    :data:`CLOCK_SKEW` in the future, is refused, since its age cannot be shown; an
+    unreadable date is never repeated in the refusal.
     """
     moment = now or datetime.now(timezone.utc)
     hours = max_age.total_seconds() / 3600
@@ -267,13 +283,15 @@ def stale_refusal(
     try:
         parsed = _parse_date(as_of, "as_of")
     except ValueError:
+        parsed = None
+    if parsed is None or parsed - moment > CLOCK_SKEW:
         return coded_error(
-            "stale_data", f"The {what} has no readable date, so it is not shown as current.",
-            as_of=str(as_of), max_age_hours=hours_text,
+            "stale_data", f"The {what} has no usable date, so it is not shown as current.",
+            as_of=None if parsed is None else _iso(parsed), max_age_hours=hours_text,
         )
     if moment - parsed <= max_age:
         return None
-    shown = as_of if isinstance(as_of, str) else _iso(as_of)
+    shown = _iso(parsed)
     return coded_error(
         "stale_data",
         f"The {what} is from {shown}, more than {hours_text} hours ago, "
