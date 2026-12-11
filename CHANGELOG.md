@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.9.0
+
+- `source()` takes two optional dates, `source_updated_at` (when the source itself last
+  changed) and `indexed_at` (when a copy was last read into an index). Each is added only
+  when given and must be ISO 8601, so existing sources and their tests are unchanged.
+  `fetched_at` stays required and is the source's retrieval time.
+- `wrap(payload, *, sources, reading_notes)` builds an answer for servers whose data was
+  written by others: the payload goes under `untrusted_data`, beside a random `event_id`,
+  `retrieved_at`, `sources`, `reading_notes` and `_meta`, which repeats the event id and
+  each source's dates. A payload key can never replace these. `bind_event_id()` binds one
+  id to a tool call so the answer and the audit line share it; `new_event_id`,
+  `is_event_id` and `current_event_id` go with it. Event ids are 32 lower-case hex
+  characters.
+- `stale_data` joins `ERROR_CODES`. `stale_refusal(as_of, *, max_age, what)` returns
+  `None` for a date within `max_age` and otherwise the refusal to give instead of the
+  figures, with the date in `as_of`. A date without a zone is read as UTC, and an
+  unreadable date is refused.
+- `assert_valid_envelope` checks wrapped answers: a well-formed `event_id`, an ISO
+  `retrieved_at` and ISO source dates. Its `baseline` is compared with the payload under
+  `untrusted_data`.
+
 ## v0.8.0
 
 - The gateway door, in the new `beta_mcp_core.gateway` and inside Access mode. A server

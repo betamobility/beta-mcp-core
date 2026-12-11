@@ -197,3 +197,40 @@ async def test_the_surface_check_works_inside_a_running_event_loop(tmp_path, mon
 def test_an_error_without_an_error_code_fails():
     with pytest.raises(AssertionError, match="must also carry error_code"):
         assert_valid_envelope({"error": "boom"})
+
+
+# ---- wrapped answers ----------------------------------------------------------------------
+
+def wrapped(**dates):
+    from beta_mcp_core.envelope import wrap
+    return wrap([{"title": "Tilbud"}], sources=[source(
+        id="drive:abc", name="Tilbud", url="https://drive.example/abc", licence="internal",
+        attribution="Beta Mobility", fetched_at="2026-12-09T12:00:00+00:00", cached=False,
+        **dates)])
+
+
+def test_a_wrapped_answer_passes():
+    assert_valid_envelope(wrapped(source_updated_at="2026-12-01T08:00:00+00:00",
+                                  indexed_at="2026-12-09T11:50:00+00:00"))
+
+
+@pytest.mark.parametrize("key", ["event_id", "retrieved_at"])
+def test_a_wrapped_answer_without_its_stamp_fails(key):
+    answer = wrapped()
+    del answer[key]
+    with pytest.raises(AssertionError, match=key):
+        assert_valid_envelope(answer)
+
+
+def test_a_wrapped_answer_with_an_unreadable_source_date_fails():
+    answer = wrapped()
+    answer["sources"][0]["indexed_at"] = "yesterday"
+    with pytest.raises((AssertionError, ValueError)):
+        assert_valid_envelope(answer)
+
+
+def test_the_baseline_of_a_wrapped_answer_is_checked_against_its_payload():
+    answer = wrapped()
+    assert_valid_envelope(answer, baseline=[{"title": "Old"}])
+    with pytest.raises(AssertionError, match=r"untrusted_data\[0\]\.owner"):
+        assert_valid_envelope(answer, baseline=[{"title": "Old", "owner": "x"}])
