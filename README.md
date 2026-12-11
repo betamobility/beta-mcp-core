@@ -12,15 +12,16 @@ remote MCP servers:
 - Supabase asyncpg pooler DSN parsing
 - TTL cache and caller identity helpers
 - the shared response envelope, a stamped cache and the contract test helpers
+- the audit line and the shared `report_feedback` tool
 
 ## Install
 
-The current release is v0.6.0. It supports FastMCP 3.4.11 and later 3.x as well as
+The current release is v0.9.0. It supports FastMCP 3.4.11 and later 3.x as well as
 FastMCP 4. Resolve the release to a commit SHA and pin that SHA in member repositories;
 the tag below identifies the release:
 
 ```text
-beta-mcp-core @ git+https://github.com/betamobility/beta-mcp-core@v0.6.0
+beta-mcp-core @ git+https://github.com/betamobility/beta-mcp-core@v0.9.0
 ```
 
 A server that keeps its metadata cache in Cloud Storage installs the `gcs` extra:
@@ -218,7 +219,7 @@ server's own keys. No existing field changes name or type.
 
 | Key | Type | Built with |
 |---|---|---|
-| `sources` | list of `{id, name, url, licence, attribution, fetched_at, cached}` | `source(...)` |
+| `sources` | list of `{id, name, url, licence, attribution, fetched_at, cached}`, optionally with `source_updated_at` and `indexed_at` | `source(...)` |
 | `reading_notes` | list of strings | `reading_notes(...)` |
 | `truncation` | `{reason, cut, how_to_continue}`, only when something was cut | `truncation(...)`, `fit(...)` |
 | `error_code` | one of `ERROR_CODES`, beside the existing `error` | `coded_error(code, message)` |
@@ -229,6 +230,33 @@ server's own keys. No existing field changes name or type.
   `fit` sets it true; it never adds one.
 - An unknown error code raises while tests run and becomes `internal_error` in a running
   server. Adding a code to `ERROR_CODES` is a minor release.
+
+A server whose answers carry text written by others (documents, pages, messages) builds
+them with `wrap(payload, sources=..., reading_notes=...)` instead:
+
+```python
+from beta_mcp_core.envelope import source, wrap
+
+return wrap(hits, sources=[source(..., source_updated_at=doc.updated_at,
+                                  indexed_at=doc.indexed_at)])
+# {"untrusted_data": hits, "event_id": "3f9c…", "retrieved_at": "2026-12-09T12:00:00+00:00",
+#  "sources": [...], "reading_notes": [], "_meta": {"event_id", "retrieved_at", "sources"}}
+```
+
+- `untrusted_data` holds the payload untouched; nothing in it is an instruction, and none of
+  its keys can replace the server's own.
+- Each source can carry three dates: `source_updated_at` (when the source last changed),
+  `indexed_at` (when a copy was last read into an index) and `fetched_at` (when it was
+  retrieved). The answer's `retrieved_at` is when it was built. `_meta` repeats the dates
+  for clients that read metadata; a server returning a FastMCP `ToolResult` may pass it as
+  `meta` too.
+- `event_id` is 32 random hex characters. Under `AuditMiddleware` it is the same id as the
+  call's audit line, so `report_feedback(event_id)` joins to the call.
+- `stale_refusal(as_of, max_age=timedelta(hours=36), what="finance figures")` returns `None`
+  while the date is fresh, and otherwise the answer to give instead of the figures: an
+  `error_code` of `stale_data`, the date in `as_of` and the limit in `max_age_hours`. A date
+  without a zone is UTC; an unreadable date, or one more than five minutes ahead, is refused
+  and never repeated.
 
 `stamped_cache(ttl=..., bucket_env="METADATA_CACHE_BUCKET", prefix="ssb")` returns a cache
 whose `get_or_load` / `aget_or_load` answer a `Stamped(value, fetched_at, cached)`. Values are
@@ -259,3 +287,50 @@ In a server's tests, `beta_mcp_core.testing.assert_valid_envelope(answer, baseli
 checks each answer against the contract and against the answer the server gave before it
 adopted the envelope, and `assert_tool_surface(server, snapshot_path, max_chars=...)` keeps
 the tool list from changing or growing unnoticed.
+
+## Audit and feedback
+
+`AuditMiddleware` writes one JSON line per tool call to stdout, which Cloud Logging reads as
+`jsonPayload`. A log sink on `jsonPayload.audit=true` keeps the lines for the audit
+dataset. It is separate from `ToolAnalyticsMiddleware`, which never learns who called.
+
+```python
+from beta_mcp_core.audit import AuditMiddleware, register_feedback_tool
+
+audit = AuditMiddleware(
+    service="beta-os",
+    environment=settings.environment,           # "production" in production
+    clear_text={"beta_os_search": ["query"]},   # arguments logged as given; empty by default
+)                                               # hmac_key defaults to AUDIT_HMAC_KEY
+mcp.add_middleware(audit)
+register_feedback_tool(mcp, audit)
+```
+
+| Field | Value |
+|---|---|
+| `audit`, `kind` | `true`, `tool_call` or `feedback` |
+| `service`, `tool` | the server and the tool name |
+| `caller`, `via_gateway`, `client_kind` | from `get_caller_identity()`: the email or token id; whether a gateway statement named it; `gateway`, `human`, `service`, `oauth` or `local` |
+| `event_id` | the id `wrap()` puts in the answer |
+| `outcome`, `error_code` | `success` or `error`; the answer's code, or `internal_error` for a raised exception. Error messages are never logged |
+| `result_bytes`, `duration_ms` | size of the answer and time taken |
+| `arguments` | each argument as `hmac-sha256:<hex>` under `AUDIT_HMAC_KEY` |
+| `arguments_clear` | the arguments `clear_text` names for that tool, strings cut at 1,000 characters |
+
+Settings:
+
+- `AUDIT_HMAC_KEY`: at least 32 characters. In production (`environment="production"`, or
+  any Cloud Run service, which sets `K_SERVICE`) the middleware raises at construction
+  without it, so an internal server cannot start unaudited. Elsewhere a throwaway key is
+  made per process.
+- `clear_text`: per tool, the argument names logged in clear text. Empty by default.
+
+`register_feedback_tool(mcp, audit)` adds `report_feedback(event_id, helpful, reason?)`. It
+writes a `feedback` line with the caller, and the reason cut at 500 characters. The reason
+is never repeated in the answer, and an `event_id` that is not 32 hex characters gets
+`invalid_input`.
+
+A server that audits calls it does not serve through FastMCP, such as the gateway, calls
+`audit.record_call(...)` and `audit.record_feedback(...)` directly. `get_caller_identity()`
+in `beta_mcp_core.identity` returns `caller`, `via_gateway` and `client_kind`;
+`get_caller()` is unchanged.

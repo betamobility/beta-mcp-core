@@ -15,11 +15,26 @@
   characters.
 - `stale_data` joins `ERROR_CODES`. `stale_refusal(as_of, *, max_age, what)` returns
   `None` for a date within `max_age` and otherwise the refusal to give instead of the
-  figures, with the date in `as_of`. A date without a zone is read as UTC, and an
-  unreadable date is refused.
+  figures, with the normalised date in `as_of`. A date without a zone is read as UTC. An
+  unreadable date, or one more than five minutes in the future, is refused and never
+  repeated in the answer.
+- `wrap()` keeps only the keys `source()` writes in each source and checks their dates.
 - `assert_valid_envelope` checks wrapped answers: a well-formed `event_id`, an ISO
   `retrieved_at` and ISO source dates. Its `baseline` is compared with the payload under
   `untrusted_data`.
+- `AuditMiddleware` in the new `beta_mcp_core.audit` writes one JSON line per tool call to
+  stdout with `audit=true`: tool, caller, `via_gateway`, `client_kind`, `event_id`,
+  outcome, `error_code` on errors, result size, duration and the arguments as HMAC
+  fingerprints. Error messages and results are never logged. `record_call` and
+  `record_feedback` write lines directly for servers that audit outside FastMCP.
+- New settings: `AUDIT_HMAC_KEY` (the fingerprint key, at least 32 characters; in
+  production, or on any Cloud Run service, the middleware refuses to start without it) and
+  `clear_text` (per tool, the arguments logged as given; empty by default).
+- `register_feedback_tool(mcp, audit)` adds `report_feedback(event_id, helpful, reason?)`,
+  which writes a feedback line keyed by the event id. The reason is cut at 500 characters
+  and never repeated back.
+- `get_caller_identity()` returns the caller with `via_gateway` and `client_kind`
+  (`gateway`, `human`, `service`, `oauth`, `local`). `get_caller()` is unchanged.
 
 ## v0.8.0
 
