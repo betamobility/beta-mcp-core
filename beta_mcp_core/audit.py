@@ -4,8 +4,9 @@ Audit is separate from analytics on purpose. Analytics reaches Plausible and mus
 who called; the audit line names the caller and goes only to the service's own log, where a
 log sink copies lines with ``audit=true`` into an admin-only store.
 
-Each line is one JSON object on stdout, the shape Cloud Logging reads as ``jsonPayload``,
-whatever log formatter the server uses. Arguments are HMAC fingerprints under
+Each line is one JSON object on stderr, the shape Cloud Logging reads as ``jsonPayload``,
+whatever log formatter the server uses. Stderr keeps the lines off a stdio server's protocol
+channel. Arguments are HMAC fingerprints under
 ``AUDIT_HMAC_KEY``, so equal arguments can be matched without being readable. A per-tool
 ``clear_text`` setting names arguments logged as given; it is empty by default. Error
 messages and results are never logged, only an error code and the result's size.
@@ -28,7 +29,13 @@ from typing import Any
 
 from fastmcp.server.middleware import Middleware
 
-from beta_mcp_core.envelope import ERROR_CODES, bind_event_id, coded_error, is_event_id
+from beta_mcp_core.envelope import (
+    ERROR_CODES,
+    bind_event_id,
+    coded_error,
+    is_event_id,
+)
+from beta_mcp_core.envelope import error_code as closed_error_code
 from beta_mcp_core.identity import get_caller_identity
 
 MIN_KEY_LENGTH = 32
@@ -38,24 +45,26 @@ _SERVICE = re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 _MAX_TOOL_NAME = 128
 
 Writer = Callable[[dict[str, Any]], None]
-_stdout_lock = threading.Lock()
+_stderr_lock = threading.Lock()
 
 
-def _write_stdout(line: dict[str, Any]) -> None:
+def _write_stderr(line: dict[str, Any]) -> None:
     text = json.dumps(line, ensure_ascii=False, separators=(",", ":"), default=str)
-    with _stdout_lock:
-        sys.stdout.write(text + "\n")
-        sys.stdout.flush()
+    with _stderr_lock:
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _on_cloud_run() -> bool:
+    return bool(os.environ.get("K_SERVICE"))
+
+
 def _in_production(environment: str) -> bool:
-    # Cloud Run always sets K_SERVICE, so a server deployed with the wrong environment
-    # label is still held to the production rule.
-    return environment == "production" or bool(os.environ.get("K_SERVICE"))
+    return environment == "production" or _on_cloud_run()
 
 
 def _result_bytes(result: Any) -> int:
@@ -94,7 +103,8 @@ class AuditMiddleware(Middleware):
     unaudited. Elsewhere a throwaway key is made per process.
 
     ``clear_text`` maps a tool name to the arguments logged as given, for example
-    ``{"beta_os_search": ["query"]}``. String values are cut at 1,000 characters.
+    ``{"beta_os_search": ["query"]}``. Values are cut at 1,000 characters; a value that is
+    not a string is logged as its JSON text.
 
     ``record_call`` and ``record_feedback`` write lines directly, for a server such as the
     gateway that audits calls it does not serve through this middleware.
@@ -123,12 +133,12 @@ class AuditMiddleware(Middleware):
         self._service = service
         self._key = key.encode()
         self._clear_text = {tool: frozenset(names) for tool, names in (clear_text or {}).items()}
-        self._write = writer or _write_stdout
+        self._write = writer or _write_stderr
 
     def fingerprint(self, value: Any) -> str:
         text = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
                           default=str)
-        return "hmac-sha256:" + hmac.new(self._key, text.encode(), hashlib.sha256).hexdigest()
+        return "hmac-sha256:" + hmac.digest(self._key, text.encode(), hashlib.sha256).hex()
 
     def _arguments(
         self, tool: str, arguments: Mapping[str, Any] | None,
@@ -138,7 +148,9 @@ class AuditMiddleware(Middleware):
         clear: dict[str, Any] = {}
         for name, value in (arguments or {}).items():
             if name in clear_names:
-                clear[name] = value[:MAX_CLEAR_TEXT_CHARS] if isinstance(value, str) else value
+                text = value if isinstance(value, str) else json.dumps(
+                    value, ensure_ascii=False, default=str)
+                clear[name] = text[:MAX_CLEAR_TEXT_CHARS]
             else:
                 hashed[name] = self.fingerprint(value)
         return hashed, clear
@@ -180,7 +192,7 @@ class AuditMiddleware(Middleware):
             "arguments_clear": clear,
         }
         if error_code is not None:
-            line["error_code"] = error_code if error_code in ERROR_CODES else "internal_error"
+            line["error_code"] = closed_error_code(error_code)
         self._write(line)
         return line
 

@@ -23,7 +23,7 @@
   `retrieved_at` and ISO source dates. Its `baseline` is compared with the payload under
   `untrusted_data`.
 - `AuditMiddleware` in the new `beta_mcp_core.audit` writes one JSON line per tool call to
-  stdout with `audit=true`: tool, caller, `via_gateway`, `client_kind`, `event_id`,
+  stderr with `audit=true`: tool, caller, `via_gateway`, `client_kind`, `event_id`,
   outcome, `error_code` on errors, result size, duration and the arguments as HMAC
   fingerprints. Error messages and results are never logged. `record_call` and
   `record_feedback` write lines directly for servers that audit outside FastMCP.

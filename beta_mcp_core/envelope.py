@@ -126,6 +126,9 @@ def coded_error(code: str, message: str, **fields: Any) -> dict[str, Any]:
 
 
 SOURCE_DATES: tuple[str, ...] = ("source_updated_at", "indexed_at")
+_SOURCE_KEYS = ("id", "name", "url", "licence", "attribution", "fetched_at", "cached",
+                *SOURCE_DATES)
+CLOCK_SKEW = timedelta(minutes=5)
 
 
 def source(
@@ -166,7 +169,6 @@ def source(
 
 
 def _parse_date(value: str | datetime, what: str) -> datetime:
-    """``value`` as an aware datetime; a date without a zone is read as UTC."""
     if isinstance(value, datetime):
         parsed = value
     else:
@@ -176,8 +178,6 @@ def _parse_date(value: str | datetime, what: str) -> datetime:
             raise ValueError(f"{what} is not an ISO 8601 date: {value!r}") from None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
-
-# ---- one event id per tool call ----------------------------------------------------------
 
 _EVENT_ID = re.compile(r"[0-9a-f]{32}\Z")
 _bound_event_id: ContextVar[str | None] = ContextVar("beta_mcp_core_event_id", default=None)
@@ -234,10 +234,7 @@ def wrap(
     retrieved_at = _iso(now or datetime.now(timezone.utc))
     event_id = current_event_id() or new_event_id()
     records = [_known_source_keys(record) for record in sources]
-    dates = [
-        {"id": record.get("id"), **{k: record[k] for k in SOURCE_DATES if k in record}}
-        for record in records
-    ]
+    dates = [_source_dates(record) for record in records]
     return {
         "untrusted_data": payload,
         "event_id": event_id,
@@ -248,8 +245,8 @@ def wrap(
     }
 
 
-_SOURCE_KEYS = ("id", "name", "url", "licence", "attribution", "fetched_at", "cached",
-                *SOURCE_DATES)
+def _source_dates(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {"id": record.get("id"), **{k: record[k] for k in SOURCE_DATES if k in record}}
 
 
 def _known_source_keys(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -258,9 +255,6 @@ def _known_source_keys(record: Mapping[str, Any]) -> dict[str, Any]:
         if key in kept:
             _parse_date(kept[key], key)
     return kept
-
-
-CLOCK_SKEW = timedelta(minutes=5)
 
 
 def stale_refusal(

@@ -290,8 +290,8 @@ the tool list from changing or growing unnoticed.
 
 ## Audit and feedback
 
-`AuditMiddleware` writes one JSON line per tool call to stdout, which Cloud Logging reads as
-`jsonPayload`. A log sink on `jsonPayload.audit=true` keeps the lines for the audit
+`AuditMiddleware` writes one JSON line per tool call to stderr, which Cloud Logging reads as
+`jsonPayload` and which stays off a stdio server's protocol channel. A log sink on `jsonPayload.audit=true` keeps the lines for the audit
 dataset. It is separate from `ToolAnalyticsMiddleware`, which never learns who called.
 
 ```python
@@ -315,7 +315,7 @@ register_feedback_tool(mcp, audit)
 | `outcome`, `error_code` | `success` or `error`; the answer's code, or `internal_error` for a raised exception. Error messages are never logged |
 | `result_bytes`, `duration_ms` | size of the answer and time taken |
 | `arguments` | each argument as `hmac-sha256:<hex>` under `AUDIT_HMAC_KEY` |
-| `arguments_clear` | the arguments `clear_text` names for that tool, strings cut at 1,000 characters |
+| `arguments_clear` | the arguments `clear_text` names for that tool, cut at 1,000 characters (other values as their JSON text) |
 
 Settings:
 

@@ -37,15 +37,18 @@ def get_caller_identity(*, local_prefix: str = "local") -> CallerIdentity:
     except RuntimeError:
         pass
 
-    local = CallerIdentity(f"{local_prefix}:{getpass.getuser()}", False, "local")
     try:
         token = get_access_token()
     except Exception:
-        return local
+        return _local(local_prefix)
     client_id = getattr(token, "client_id", None)
     if client_id:
         return CallerIdentity(str(client_id), False, "oauth")
-    return local
+    return _local(local_prefix)
+
+
+def _local(local_prefix: str) -> CallerIdentity:
+    return CallerIdentity(f"{local_prefix}:{getpass.getuser()}", False, "local")
 
 
 def get_caller(*, local_prefix: str = "local") -> str:
