@@ -121,8 +121,14 @@ def error_code(code: str) -> str:
 
 def coded_error(code: str, message: str, **fields: Any) -> dict[str, Any]:
     """A failure answer for a server whose ``error`` is a string: the message stays in
-    ``error`` exactly as before, the code goes beside it, and any extra fields follow."""
-    return {"error": message, "error_code": error_code(code), **fields}
+    ``error`` exactly as before, the code goes beside it, and any extra fields follow.
+    Inside an audited tool call the call's ``event_id`` is added too, so a refusal can be
+    reported on with ``report_feedback``."""
+    answer = {"error": message, "error_code": error_code(code), **fields}
+    event_id = current_event_id()
+    if event_id is not None:
+        answer.setdefault("event_id", event_id)
+    return answer
 
 
 SOURCE_DATES: tuple[str, ...] = ("source_updated_at", "indexed_at")
@@ -148,7 +154,8 @@ def source(
 
     ``source_updated_at`` is when the source itself last changed, and ``indexed_at`` when a
     copy of it was last read into an index. Each is added only when given, and must be an
-    ISO 8601 date.
+    ISO 8601 string or a ``datetime``; a ``datetime`` is stored as its ISO string (UTC when
+    it has no zone).
     """
     if not fetched_at:
         raise ValueError("a source needs fetched_at")
@@ -163,9 +170,13 @@ def source(
     }
     for key, value in (("source_updated_at", source_updated_at), ("indexed_at", indexed_at)):
         if value is not None:
-            _parse_date(value, key)
-            record[key] = value
+            record[key] = _iso_date(value, key)
     return record
+
+
+def _iso_date(value: str | datetime, what: str) -> str:
+    parsed = _parse_date(value, what)
+    return value if isinstance(value, str) else _iso(parsed)
 
 
 def _parse_date(value: str | datetime, what: str) -> datetime:
@@ -253,7 +264,7 @@ def _known_source_keys(record: Mapping[str, Any]) -> dict[str, Any]:
     kept = {key: record[key] for key in _SOURCE_KEYS if key in record}
     for key in SOURCE_DATES:
         if key in kept:
-            _parse_date(kept[key], key)
+            kept[key] = _iso_date(kept[key], key)
     return kept
 
 

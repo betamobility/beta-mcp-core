@@ -251,7 +251,9 @@ return wrap(hits, sources=[source(..., source_updated_at=doc.updated_at,
   for clients that read metadata; a server returning a FastMCP `ToolResult` may pass it as
   `meta` too.
 - `event_id` is 32 random hex characters. Under `AuditMiddleware` it is the same id as the
-  call's audit line, so `report_feedback(event_id)` joins to the call.
+  call's audit line, so `report_feedback(event_id)` joins to the call. Inside an audited
+  call `coded_error` carries it too, so refusals can be reported on.
+- Source dates may be given as ISO strings or `datetime`s; they are stored as ISO strings.
 - `stale_refusal(as_of, max_age=timedelta(hours=36), what="finance figures")` returns `None`
   while the date is fresh, and otherwise the answer to give instead of the figures: an
   `error_code` of `stale_data`, the date in `as_of` and the limit in `max_age_hours`. A date
@@ -312,7 +314,7 @@ register_feedback_tool(mcp, audit)
 | `service`, `tool` | the server and the tool name |
 | `caller`, `via_gateway`, `client_kind` | from `get_caller_identity()`: the email or token id; whether a gateway statement named it; `gateway`, `human`, `service`, `oauth` or `local` |
 | `event_id` | the id `wrap()` puts in the answer |
-| `outcome`, `error_code` | `success` or `error`; the answer's code, or `internal_error` for a raised exception. Error messages are never logged |
+| `outcome`, `error_code` | `success` or `error`; the answer's code (also under FastMCP's `result` wrapper), or `internal_error` for a raised exception. Error messages are never logged |
 | `result_bytes`, `duration_ms` | size of the answer and time taken |
 | `arguments` | each argument as `hmac-sha256:<hex>` under `AUDIT_HMAC_KEY` |
 | `arguments_clear` | the arguments `clear_text` names for that tool, cut at 1,000 characters (other values as their JSON text) |

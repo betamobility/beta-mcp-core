@@ -366,3 +366,13 @@ def test_wrap_keeps_only_known_source_keys_and_checks_their_dates():
     assert "Ignore" not in json.dumps(answer)
     with pytest.raises(ValueError):
         wrap([], sources=[{**dated_source(), "indexed_at": "soon"}])
+
+
+def test_a_datetime_source_date_is_stored_as_an_iso_string():
+    record = dated_source(source_updated_at=datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+                          indexed_at=datetime(2026, 12, 9, 11, 50))
+    assert record["source_updated_at"] == "2026-12-01T08:00:00+00:00"
+    assert record["indexed_at"] == "2026-12-09T11:50:00+00:00"
+    answer = wrap([], sources=[{**dated_source(), "indexed_at": NOW}])
+    assert answer["sources"][0]["indexed_at"] == "2026-12-09T12:00:00+00:00"
+    assert answer["_meta"]["sources"][0]["indexed_at"] == "2026-12-09T12:00:00+00:00"

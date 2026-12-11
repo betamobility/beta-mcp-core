@@ -4,7 +4,8 @@
 
 - `source()` takes two optional dates, `source_updated_at` (when the source itself last
   changed) and `indexed_at` (when a copy was last read into an index). Each is added only
-  when given and must be ISO 8601, so existing sources and their tests are unchanged.
+  when given, as an ISO 8601 string or a `datetime` (stored as its ISO string), so existing
+  sources and their tests are unchanged.
   `fetched_at` stays required and is the source's retrieval time.
 - `wrap(payload, *, sources, reading_notes)` builds an answer for servers whose data was
   written by others: the payload goes under `untrusted_data`, beside a random `event_id`,
@@ -30,6 +31,11 @@
 - New settings: `AUDIT_HMAC_KEY` (the fingerprint key, at least 32 characters; in
   production, or on any Cloud Run service, the middleware refuses to start without it) and
   `clear_text` (per tool, the arguments logged as given; empty by default).
+- Inside an audited call, `coded_error` adds the call's `event_id`, so a refusal can be
+  reported on. Outside one its answer is unchanged.
+- A tool answer FastMCP wraps under `result` (a return type that is not an object) is
+  still read for its `error_code`. A failing audit writer is logged and never replaces the
+  tool's answer or error.
 - `register_feedback_tool(mcp, audit)` adds `report_feedback(event_id, helpful, reason?)`,
   which writes a feedback line keyed by the event id. The reason is cut at 500 characters
   and never repeated back.

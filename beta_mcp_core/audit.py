@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -37,6 +38,8 @@ from beta_mcp_core.envelope import (
 )
 from beta_mcp_core.envelope import error_code as closed_error_code
 from beta_mcp_core.identity import get_caller_identity
+
+logger = logging.getLogger(__name__)
 
 MIN_KEY_LENGTH = 32
 MAX_REASON_CHARS = 500
@@ -81,6 +84,9 @@ def _result_bytes(result: Any) -> int:
 
 def _error_code(result: Any) -> str | None:
     structured = getattr(result, "structured_content", None)
+    if isinstance(structured, Mapping) and set(structured) == {"result"}:
+        # FastMCP puts the answer of a tool whose return type is not an object under "result".
+        structured = structured["result"]
     if isinstance(structured, Mapping) and structured.get("error_code") in ERROR_CODES:
         return structured["error_code"]
     if getattr(result, "is_error", False) or getattr(result, "isError", False):
@@ -238,18 +244,22 @@ class AuditMiddleware(Middleware):
                 error_code = _error_code(result)
                 return result
             finally:
-                self.record_call(
-                    tool=name,
-                    caller=identity.caller,
-                    via_gateway=identity.via_gateway,
-                    client_kind=identity.client_kind,
-                    event_id=event_id,
-                    outcome="success" if error_code is None else "error",
-                    error_code=error_code,
-                    result_bytes=_result_bytes(result) if result is not None else 0,
-                    duration_ms=round((time.monotonic() - started) * 1000),
-                    arguments=arguments,
-                )
+                try:
+                    self.record_call(
+                        tool=name,
+                        caller=identity.caller,
+                        via_gateway=identity.via_gateway,
+                        client_kind=identity.client_kind,
+                        event_id=event_id,
+                        outcome="success" if error_code is None else "error",
+                        error_code=error_code,
+                        result_bytes=_result_bytes(result) if result is not None else 0,
+                        duration_ms=round((time.monotonic() - started) * 1000),
+                        arguments=arguments,
+                    )
+                except Exception:
+                    # The answer, or the tool's own error, must reach the caller.
+                    logger.exception("audit line could not be written for %s", name)
 
 
 def register_feedback_tool(mcp: Any, audit: AuditMiddleware) -> None:

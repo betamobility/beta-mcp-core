@@ -217,3 +217,52 @@ async def test_a_gateway_statement_names_the_caller(keys, monkeypatch):
 def keys():
     from cryptography.hazmat.primitives.asymmetric import rsa
     return [rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2)]
+
+
+async def test_a_coded_error_from_a_result_wrapped_tool_is_an_error():
+    lines: list[dict] = []
+    audit = AuditMiddleware(service="test-mcp", hmac_key=KEY, writer=lines.append)
+    server = FastMCP("test", middleware=[audit])
+
+    @server.tool
+    def maybe(query: str) -> dict | None:
+        return coded_error("not_found", "nothing")
+
+    async with Client(server) as client:
+        await client.call_tool("maybe", {"query": "x"})
+    assert (lines[0]["outcome"], lines[0]["error_code"]) == ("error", "not_found")
+
+
+async def test_a_refusal_carries_the_calls_event_id():
+    server, lines = audited()
+    async with Client(server) as client:
+        reply = await client.call_tool("refuse", {"query": "x"})
+    assert reply.structured_content["event_id"] == lines[0]["event_id"]
+
+
+def test_coded_error_outside_a_call_has_no_event_id():
+    assert "event_id" not in coded_error("not_found", "x")
+
+
+async def test_clear_text_is_cut_and_non_strings_are_logged_as_json():
+    server, lines = audited(clear_text={"search": ["query", "limit"]})
+    async with Client(server) as client:
+        await client.call_tool("search", {"query": "q" * 5_000, "limit": 7})
+    assert lines[0]["arguments_clear"] == {"query": "q" * 1_000, "limit": "7"}
+
+
+async def test_a_failing_writer_does_not_replace_the_answer(caplog):
+    def broken(line):
+        raise OSError("pipe closed")
+
+    audit = AuditMiddleware(service="test-mcp", hmac_key=KEY, writer=broken)
+    server = FastMCP("test", middleware=[audit])
+
+    @server.tool
+    def ok() -> dict:
+        return {"fine": True}
+
+    async with Client(server) as client:
+        reply = await client.call_tool("ok", {})
+    assert reply.structured_content == {"fine": True}
+    assert "audit line could not be written" in caplog.text
