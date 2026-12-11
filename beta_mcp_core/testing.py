@@ -24,7 +24,13 @@ from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from beta_mcp_core.envelope import ERROR_CODES, MAX_RESPONSE_TOKENS, estimate_tokens
+from beta_mcp_core.envelope import (
+    ERROR_CODES,
+    MAX_RESPONSE_TOKENS,
+    SOURCE_DATES,
+    estimate_tokens,
+    is_event_id,
+)
 from beta_mcp_core.gateway import STATEMENT_HEADER, public_jwk, sign_statement
 
 SOURCE_FIELDS = {
@@ -82,7 +88,9 @@ def assert_valid_envelope(
     ``result`` is a tool's structured answer, or a call result carrying it as
     ``structured_content``. ``baseline`` is the answer the server gave to the same call before
     it adopted the envelope; every key in it must still exist with the same JSON type (a
-    recorded ``null`` matches anything, and int and float are one number type).
+    recorded ``null`` matches anything, and int and float are one number type). For an
+    answer built with ``wrap``, which also needs a well-formed ``event_id`` and an ISO
+    ``retrieved_at``, the baseline is checked against what is under ``untrusted_data``.
     """
     answer = _answer(result)
     assert estimate_tokens(answer) <= cap, (
@@ -107,6 +115,10 @@ def assert_valid_envelope(
                     f"sources[{i}].{field} must be {kind.__name__}"
                 )
             datetime.fromisoformat(record["fetched_at"])
+            for field in SOURCE_DATES:
+                if field in record:
+                    assert isinstance(record[field], str), f"sources[{i}].{field} must be str"
+                    datetime.fromisoformat(record[field])
         assert all(isinstance(n, str) for n in answer["reading_notes"]), (
             "reading_notes must be strings"
         )
@@ -124,8 +136,18 @@ def assert_valid_envelope(
         if "truncated" in answer:
             assert answer["truncated"] is True, "truncation is present but truncated is not true"
 
+    wrapped = "untrusted_data" in answer
+    if wrapped:
+        assert is_event_id(answer.get("event_id")), "event_id is missing or malformed"
+        assert isinstance(answer.get("retrieved_at"), str), "retrieved_at must be a string"
+        datetime.fromisoformat(answer["retrieved_at"])
+
     if baseline is not None:
-        _same_shape(_answer(baseline), answer, "")
+        if wrapped:
+            before = getattr(baseline, "structured_content", baseline)
+            _same_shape(before, answer["untrusted_data"], "untrusted_data")
+        else:
+            _same_shape(_answer(baseline), answer, "")
 
 
 def _surface(server: Any) -> dict[str, Any]:

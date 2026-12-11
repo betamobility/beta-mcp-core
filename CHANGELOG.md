@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.9.0
+
+- `source()` takes two optional dates, `source_updated_at` (when the source itself last
+  changed) and `indexed_at` (when a copy was last read into an index). Each is added only
+  when given, as an ISO 8601 string or a `datetime` (stored as its ISO string), so existing
+  sources and their tests are unchanged.
+  `fetched_at` stays required and is the source's retrieval time.
+- `wrap(payload, *, sources, reading_notes)` builds an answer for servers whose data was
+  written by others: the payload goes under `untrusted_data`, beside a random `event_id`,
+  `retrieved_at`, `sources`, `reading_notes` and `_meta`, which repeats the event id and
+  each source's dates. A payload key can never replace these. `bind_event_id()` binds one
+  id to a tool call so the answer and the audit line share it; `new_event_id`,
+  `is_event_id` and `current_event_id` go with it. Event ids are 32 lower-case hex
+  characters.
+- `stale_data` joins `ERROR_CODES`. `stale_refusal(as_of, *, max_age, what)` returns
+  `None` for a date within `max_age` and otherwise the refusal to give instead of the
+  figures, with the normalised date in `as_of`. A date without a zone is read as UTC. An
+  unreadable date, or one more than five minutes in the future, is refused and never
+  repeated in the answer.
+- `wrap()` keeps only the keys `source()` writes in each source and checks their dates.
+- `assert_valid_envelope` checks wrapped answers: a well-formed `event_id`, an ISO
+  `retrieved_at` and ISO source dates. Its `baseline` is compared with the payload under
+  `untrusted_data`.
+- `AuditMiddleware` in the new `beta_mcp_core.audit` writes one JSON line per tool call to
+  stderr with `audit=true`: tool, caller, `via_gateway`, `client_kind`, `event_id`,
+  outcome, `error_code` on errors, result size, duration and the arguments as HMAC
+  fingerprints. Error messages and results are never logged. `record_call` and
+  `record_feedback` write lines directly for servers that audit outside FastMCP.
+- New settings: `AUDIT_HMAC_KEY` (the fingerprint key, at least 32 characters; in
+  production, or on any Cloud Run service, the middleware refuses to start without it) and
+  `clear_text` (per tool, the arguments logged as given; empty by default).
+- Inside an audited call, `coded_error` adds the call's `event_id`, so a refusal can be
+  reported on. Outside one its answer is unchanged.
+- A tool answer FastMCP wraps under `result` (a return type that is not an object) is
+  still read for its `error_code`. A failing audit writer is logged and never replaces the
+  tool's answer or error.
+- `register_feedback_tool(mcp, audit)` adds `report_feedback(event_id, helpful, reason?)`,
+  which writes a feedback line keyed by the event id. The reason is cut at 500 characters
+  and never repeated back.
+- `get_caller_identity()` returns the caller with `via_gateway` and `client_kind`
+  (`gateway`, `human`, `service`, `oauth`, `local`). `get_caller()` is unchanged.
+
 ## v0.8.0
 
 - The gateway door, in the new `beta_mcp_core.gateway` and inside Access mode. A server

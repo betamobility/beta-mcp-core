@@ -1,6 +1,7 @@
 """Shared fail-closed MCP plumbing for Beta Mobility servers."""
 
 from beta_mcp_core.app import build_asgi_app, run
+from beta_mcp_core.audit import AuditMiddleware, register_feedback_tool
 from beta_mcp_core.auth import (
     ALLOWED_CLIENT_REDIRECT_URIS,
     ALLOWED_DOMAIN,
@@ -21,15 +22,17 @@ from beta_mcp_core.gateway import (
     sign_statement,
     verify_statement,
 )
-from beta_mcp_core.identity import get_caller
+from beta_mcp_core.identity import CallerIdentity, get_caller, get_caller_identity
 from beta_mcp_core.paths import McpPathAliasMiddleware, normalize_mcp_paths
 from beta_mcp_core.settings import McpBaseSettings
 
 __all__ = [
     "ALLOWED_CLIENT_REDIRECT_URIS",
     "ALLOWED_DOMAIN",
+    "AuditMiddleware",
     "BETA_ICON_URL",
     "BETA_WEBSITE_URL",
+    "CallerIdentity",
     "DomainGuardGoogleProvider",
     "GatewayDoor",
     "McpBaseSettings",
@@ -45,9 +48,11 @@ __all__ = [
     "close_pool",
     "create_pool",
     "get_caller",
+    "get_caller_identity",
     "load_statement_keys",
     "normalize_mcp_paths",
     "parse_pooler_dsn",
+    "register_feedback_tool",
     "resolve_identity",
     "run",
     "sign_statement",
@@ -58,4 +63,4 @@ __all__ = [
     "verify_statement",
 ]
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
