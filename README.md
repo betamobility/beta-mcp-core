@@ -98,6 +98,23 @@ The rules, in order:
 
 A statement is an ES256 JWT: header `{"alg": "ES256", "kid": "<key id>"}`; claims `email`,
 `aud` (one string, equal to the server's audience), `iat`, `exp` and `jti`, all required.
+One claim is optional: `kind`, whose only value is `customer` (see below).
+
+### Customer callers
+
+Every server admits Beta only, unless it opts in to customers, people outside
+`@betamobility.io`. Two settings do that, each off by default:
+
+| Setting | Effect |
+|---|---|
+| `GATEWAY_CUSTOMER_STATEMENTS` | `true` admits a gateway statement carrying `kind: customer` for an address in any domain. Needs the gateway door. Without it such a statement is refused, whatever its address. |
+| `CF_ACCESS_CUSTOMER_AUD` | The audience of the customer Access application. A person signed in to that application is admitted for an address in any domain. A service token from it is never admitted. Needs Access mode, must differ from `CF_ACCESS_AUD`, and cannot be combined with `GATEWAY_STATEMENT_ONLY`. |
+
+A statement without a kind keeps the domain rule, and every other Access audience keeps
+its rules. A customer caller has `request.state.access_identity.customer == True`, and
+`get_caller_identity()` gives `client_kind == "customer"`, with `via_gateway` saying which
+way it came. `read_statement()` returns the email and the kind of a verified statement;
+`sign_statement(..., kind="customer")` signs one.
 The door accepts at most 120 seconds between `iat` and `exp`, with 5 seconds of leeway on
 both ends, and each `jti` once. Sign one statement per HTTP request.
 
@@ -312,7 +329,7 @@ register_feedback_tool(mcp, audit)
 |---|---|
 | `audit`, `kind` | `true`, `tool_call` or `feedback` |
 | `service`, `tool` | the server and the tool name |
-| `caller`, `via_gateway`, `client_kind` | from `get_caller_identity()`: the email or token id; whether a gateway statement named it; `gateway`, `human`, `service`, `oauth` or `local` |
+| `caller`, `via_gateway`, `client_kind` | from `get_caller_identity()`: the email or token id; whether a gateway statement named it; `customer`, `gateway`, `human`, `service`, `oauth` or `local` |
 | `event_id` | the id `wrap()` puts in the answer |
 | `outcome`, `error_code` | `success` or `error`; the answer's code (also under FastMCP's `result` wrapper), or `internal_error` for a raised exception. Error messages are never logged |
 | `result_bytes`, `duration_ms` | size of the answer and time taken |

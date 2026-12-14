@@ -61,6 +61,10 @@ def build_asgi_app(
             allowed_domain=settings.allowed_domain,
             service_tokens=settings.cf_access_service_tokens,
             gateway=GatewayDoor.from_settings(settings),
+            customer_verifier=(
+                AccessVerifier(AccessConfig(settings.cf_access_team_domain,
+                                            settings.cf_access_customer_aud))
+                if settings.cf_access_customer_aud else None),
         )]
 
     mcp_app = mcp.http_app(
