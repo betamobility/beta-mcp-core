@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -59,6 +60,8 @@ class AccessIdentity:
     kind: Literal["human", "service"]
     # True when the email comes from a gateway statement, not from the Access assertion.
     via_gateway: bool = False
+    # True for a person outside Beta, admitted only by a server that opted in to customers.
+    customer: bool = False
 
     @property
     def actor_id(self) -> str:
@@ -251,15 +254,25 @@ class AccessMiddleware:
     With a `gateway` door, the gateway's own Access service token is admitted only with a
     valid statement, as the person the statement names. That check comes before the
     service-token allowlist, so the gateway token is never a service caller, listed or not.
+
+    With a `customer_verifier` (the customer Access application's audience), a person signed
+    in to that application is admitted for an address in any domain and marked a customer.
+    A service token from that application is never admitted, and every other audience keeps
+    its rules.
     """
 
     def __init__(self, app, *, verifier: AccessVerifier, allowed_domain: str,
                  service_tokens: tuple[str, ...] = (),
-                 gateway: GatewayDoor | None = None) -> None:
+                 gateway: GatewayDoor | None = None,
+                 customer_verifier: AccessVerifier | None = None) -> None:
         if gateway is not None and not isinstance(gateway, GatewayDoor):
             raise ValueError("gateway must be a GatewayDoor")
+        if customer_verifier is not None and (
+                customer_verifier.config.audience == verifier.config.audience):
+            raise ValueError("the customer audience must differ from the server's own")
         self.app = app
         self.verifier = verifier
+        self.customer_verifier = customer_verifier
         self.allowed_domain = allowed_domain.lower()
         self.service_tokens = frozenset(service_tokens)
         self.gateway = gateway
@@ -277,12 +290,30 @@ class AccessMiddleware:
         checked = state.get("gateway_statement")
         if checked is not None and checked[0] is self.gateway and checked[1] == statements[0]:
             return checked[2]
-        email = self.gateway.email(statements[0].decode("ascii"),
-                                   allowed_domain=self.allowed_domain)
-        person = AccessIdentity(subject=identity.subject, email=email, kind="human",
-                                via_gateway=True)
+        said = self.gateway.statement(statements[0].decode("ascii"),
+                                      allowed_domain=self.allowed_domain)
+        person = AccessIdentity(subject=identity.subject, email=said.email, kind="human",
+                                via_gateway=True, customer=said.customer)
         state["gateway_statement"] = (self.gateway, statements[0], person)
         return person
+
+    def _for_customer_application(self, token: str) -> bool:
+        """True when the assertion is for the customer application and not the server's own.
+
+        Read before verification only to choose the verifier; that verifier then checks the
+        signature and the audience itself.
+        """
+        if self.customer_verifier is None:
+            return False
+        try:
+            audience = jwt.decode(token, options={"verify_signature": False}).get("aud")
+        except Exception:  # noqa: BLE001 - unreadable goes to the server's own verifier
+            return False
+        audiences = [audience] if isinstance(audience, str) else audience
+        if not isinstance(audiences, list):
+            return False
+        return (self.customer_verifier.config.audience in audiences
+                and self.verifier.config.audience not in audiences)
 
     async def __call__(self, scope, receive, send):
         from starlette.responses import JSONResponse
@@ -302,9 +333,17 @@ class AccessMiddleware:
         try:
             if len(headers) != 1 or not headers[0] or len(headers[0]) > 32768:
                 raise AccessAuthError("denied")
-            identity = await self.verifier.verify(headers[0].decode("ascii"))
+            token = headers[0].decode("ascii")
+            customer_application = self._for_customer_application(token)
+            identity = await (self.customer_verifier if customer_application
+                              else self.verifier).verify(token)
             door = self.gateway
-            if (door is not None and identity.kind == "service"
+            if customer_application:
+                if (identity.kind != "human"
+                        or (door is not None and door.statement_only)):
+                    raise AccessAuthError("denied")
+                identity = dataclasses.replace(identity, customer=True)
+            elif (door is not None and identity.kind == "service"
                     and identity.subject == door.client_id):
                 identity = self._through_gateway(scope, identity)
             elif door is not None and door.statement_only:
@@ -331,5 +370,6 @@ class AccessMiddleware:
         scope.setdefault("state", {})["access_identity"] = identity
         structlog.get_logger().info(
             "access_authenticated", actor=identity.actor_id, identity_kind=identity.kind,
-            **({"via_gateway": True} if identity.via_gateway else {}))
+            **({"via_gateway": True} if identity.via_gateway else {}),
+            **({"customer": True} if identity.customer else {}))
         await self.app(scope, receive, send)

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.10.0
+
+- Customer callers, off by default. A server that sets neither new setting admits exactly
+  what it admitted on v0.9.0.
+  - `GATEWAY_CUSTOMER_STATEMENTS=true` admits gateway statements that carry
+    `kind: customer`, for an address in any domain. Without it such a statement is
+    refused. A statement without a kind keeps the domain rule.
+  - `CF_ACCESS_CUSTOMER_AUD` names the customer Access application. A person signed in to
+    it is admitted for any address and marked a customer; a service token from it is never
+    admitted. Every other audience keeps its rules.
+- `sign_statement(..., kind="customer")` signs a customer statement; any other kind is
+  refused. `read_statement()` returns a `Statement` with `email` and `kind`;
+  `verify_statement()` and `GatewayDoor.email()` still return the email and take
+  `allow_customer`. `GatewayDoor` takes `allow_customer` and gains `statement()`.
+- `AccessIdentity.customer` and `client_kind == "customer"` from `get_caller_identity()`
+  tell customer callers apart, so the audit line records them as customers.
+
 ## v0.9.0
 
 - `source()` takes two optional dates, `source_updated_at` (when the source itself last

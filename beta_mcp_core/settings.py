@@ -32,6 +32,9 @@ class McpBaseSettings(BaseSettings):
     gateway_statement_keys: dict[str, dict[str, Any]] | str = {}
     gateway_statement_audience: str = ""
     gateway_statement_only: bool = False
+    # Customer opt-ins, both off by default: a server that sets neither admits Beta only.
+    gateway_customer_statements: bool = False
+    cf_access_customer_aud: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
     jwt_signing_key: str = ""
@@ -58,7 +61,7 @@ class McpBaseSettings(BaseSettings):
             raise ValueError("GATEWAY_STATEMENT_KEYS must be a JSON object of kid to public JWK")
         return keys
 
-    @field_validator("gateway_statement_only", mode="before")
+    @field_validator("gateway_statement_only", "gateway_customer_statements", mode="before")
     @classmethod
     def _empty_statement_only_is_false(cls, value: Any) -> Any:
         return False if isinstance(value, str) and not value.strip() else value
@@ -77,6 +80,7 @@ class McpBaseSettings(BaseSettings):
                 raise ValueError("CF_ACCESS_AUD must contain exactly one audience")
             AccessConfig(self.cf_access_team_domain, self.cf_access_aud)
         self._gateway_door_complete_or_absent()
+        self._customer_opt_ins_hold()
         if any(values.values()) and not all(values.values()):
             missing = ", ".join(name for name, value in values.items() if not value)
             raise ValueError(
@@ -119,6 +123,22 @@ class McpBaseSettings(BaseSettings):
                 )
         elif self.gateway_statement_only:
             raise ValueError("GATEWAY_STATEMENT_ONLY needs GATEWAY_ACCESS_CLIENT_ID")
+
+    def _customer_opt_ins_hold(self) -> None:
+        """Refuse a customer opt-in that would not do what it says, or would do more."""
+        if self.gateway_customer_statements and not self.gateway_access_client_id:
+            raise ValueError("GATEWAY_CUSTOMER_STATEMENTS needs GATEWAY_ACCESS_CLIENT_ID")
+        audience = self.cf_access_customer_aud
+        if not audience:
+            return
+        if not self.access_enabled:
+            raise ValueError("CF_ACCESS_CUSTOMER_AUD needs Access mode")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", audience):
+            raise ValueError("CF_ACCESS_CUSTOMER_AUD must contain exactly one audience")
+        if audience == self.cf_access_aud:
+            raise ValueError("CF_ACCESS_CUSTOMER_AUD must differ from CF_ACCESS_AUD")
+        if self.gateway_statement_only:
+            raise ValueError("CF_ACCESS_CUSTOMER_AUD cannot be used with GATEWAY_STATEMENT_ONLY")
 
     @property
     def gateway_enabled(self) -> bool:

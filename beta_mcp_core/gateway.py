@@ -6,7 +6,10 @@ call is for. A statement is an ES256 JWT in the ``X-Gateway-Statement`` header:
 
 - header: ``alg`` ``ES256`` and ``kid``, the id of the signing key;
 - claims, all required: ``email``, ``aud`` (one string, the receiving server's audience),
-  ``iat``, ``exp`` (at most 120 seconds after ``iat``) and ``jti`` (used once).
+  ``iat``, ``exp`` (at most 120 seconds after ``iat``) and ``jti`` (used once);
+- one optional claim, ``kind``: ``customer`` for a person outside Beta. Such a statement is
+  refused unless the receiving server opted in to customers, and only then may its address
+  be outside the allowed domain. Any other value is refused.
 
 A server holds the signer's public keys by ``kid`` and never a private key. Everything here
 fails closed, and a statement is only ever read after the caller has proved to be the gateway:
@@ -23,6 +26,7 @@ import secrets
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import jwt
@@ -41,7 +45,10 @@ STATEMENT_MAX_LIFETIME_SECONDS = 120
 STATEMENT_LEEWAY_SECONDS = 5
 STATEMENT_MAX_CHARS = 4096
 REPLAY_CACHE_MAX_ENTRIES = 10_000
+KIND_CLAIM = "kind"
+CUSTOMER_KIND = "customer"
 _MAX_ID_CHARS = 128
+_MAX_EMAIL_CHARS = 254
 
 
 class StatementError(Exception):
@@ -142,6 +149,27 @@ def _email_in_domain(value: Any, allowed_domain: str) -> str:
     return email
 
 
+def _customer_email(value: Any) -> str:
+    email = value.strip().lower() if isinstance(value, str) else ""
+    local, _, domain = email.rpartition("@")
+    if (email.count("@") != 1 or not local or "." not in domain.strip(".")
+            or len(email) > _MAX_EMAIL_CHARS or any(c.isspace() for c in email)):
+        raise StatementError("the customer statement names no usable address")
+    return email
+
+
+@dataclass(frozen=True, slots=True)
+class Statement:
+    """What a verified statement says: the person, and ``customer`` for one outside Beta."""
+
+    email: str
+    kind: str | None = None
+
+    @property
+    def customer(self) -> bool:
+        return self.kind == CUSTOMER_KIND
+
+
 def verify_statement(
     statement: str,
     *,
@@ -149,6 +177,7 @@ def verify_statement(
     audience: str,
     replay: ReplayCache,
     allowed_domain: str = "betamobility.io",
+    allow_customer: bool = False,
     now: float | None = None,
 ) -> str:
     """Return the lower-cased email a statement names, or raise :class:`StatementError`.
@@ -157,7 +186,28 @@ def verify_statement(
     :func:`load_statement_keys`, ``audience`` is this server's own, and ``replay`` is the one
     :class:`ReplayCache` the server keeps for its lifetime. :class:`StatementStale` is raised
     only for a statement that is otherwise good and has expired or been used: the signer may
-    retry once with a fresh one. Every other refusal is final.
+    retry once with a fresh one. Every other refusal is final. :func:`read_statement` gives
+    the kind as well.
+    """
+    return read_statement(statement, keys=keys, audience=audience, replay=replay,
+                          allowed_domain=allowed_domain, allow_customer=allow_customer,
+                          now=now).email
+
+
+def read_statement(
+    statement: str,
+    *,
+    keys: Mapping[str, EllipticCurvePublicKey],
+    audience: str,
+    replay: ReplayCache,
+    allowed_domain: str = "betamobility.io",
+    allow_customer: bool = False,
+    now: float | None = None,
+) -> Statement:
+    """Verify a statement as :func:`verify_statement` does, and return what it says.
+
+    A statement with ``kind: customer`` is refused unless ``allow_customer`` is set; with it,
+    the address may be in any domain. A statement without a kind keeps the domain rule.
     """
     if not keys or not isinstance(audience, str) or not audience.strip():
         raise StatementError("statement keys and audience are not configured")
@@ -198,14 +248,22 @@ def verify_statement(
         raise StatementError("the statement lives longer than allowed")
     if issued > now + STATEMENT_LEEWAY_SECONDS:
         raise StatementError("the statement is dated in the future")
-    email = _email_in_domain(claims["email"], allowed_domain.lower())
+    kind = claims.get(KIND_CLAIM)
+    if KIND_CLAIM in claims and kind != CUSTOMER_KIND:
+        raise StatementError("the statement names an unknown caller kind")
+    if kind == CUSTOMER_KIND:
+        if not allow_customer:
+            raise StatementError("this server does not admit customer statements")
+        email = _customer_email(claims["email"])
+    else:
+        email = _email_in_domain(claims["email"], allowed_domain.lower())
     jti = claims["jti"]
     if not isinstance(jti, str) or not 1 <= len(jti) <= _MAX_ID_CHARS:
         raise StatementError("the statement has no usable id")
     if now > expires + STATEMENT_LEEWAY_SECONDS:
         raise StatementStale("the statement has expired")
     replay.consume(jti, expires + STATEMENT_LEEWAY_SECONDS, now)
-    return email
+    return Statement(email=email, kind=kind)
 
 
 class GatewayDoor:
@@ -214,8 +272,10 @@ class GatewayDoor:
     ``client_id`` is the Client ID of the gateway's Cloudflare Access service token. An
     Access identity with that id is admitted only with a valid statement, as the person the
     statement names, and is never a service caller. With ``statement_only`` nothing else is
-    admitted at all, which is how the gateway service itself runs. A door cannot be built
-    without its token, keys and audience.
+    admitted at all, which is how the gateway service itself runs. With ``allow_customer``
+    a statement with ``kind: customer`` is admitted for an address in any domain; without
+    it, such a statement is refused. A door cannot be built without its token, keys and
+    audience.
     """
 
     def __init__(
@@ -226,6 +286,7 @@ class GatewayDoor:
         audience: str,
         statement_only: bool = False,
         replay: ReplayCache | None = None,
+        allow_customer: bool = False,
     ) -> None:
         if not isinstance(client_id, str) or not client_id or client_id != client_id.strip():
             raise ValueError("the gateway door needs the gateway's Access client id")
@@ -237,6 +298,7 @@ class GatewayDoor:
         self.keys = dict(keys)
         self.audience = audience
         self.statement_only = statement_only
+        self.allow_customer = allow_customer
         self.replay = replay if replay is not None else ReplayCache()
 
     @classmethod
@@ -249,15 +311,22 @@ class GatewayDoor:
             keys=load_statement_keys(settings.gateway_statement_keys),
             audience=settings.gateway_statement_audience,
             statement_only=settings.gateway_statement_only,
+            allow_customer=settings.gateway_customer_statements,
         )
 
     def email(self, statement: str, *, allowed_domain: str, now: float | None = None) -> str:
-        return verify_statement(
+        return self.statement(statement, allowed_domain=allowed_domain, now=now).email
+
+    def statement(
+        self, statement: str, *, allowed_domain: str, now: float | None = None
+    ) -> Statement:
+        return read_statement(
             statement,
             keys=self.keys,
             audience=self.audience,
             replay=self.replay,
             allowed_domain=allowed_domain,
+            allow_customer=self.allow_customer,
             now=now,
         )
 
@@ -271,12 +340,16 @@ def sign_statement(
     lifetime: int = STATEMENT_LIFETIME_SECONDS,
     now: float | None = None,
     jti: str | None = None,
+    kind: str | None = None,
 ) -> str:
     """Sign a statement that ``email`` is the caller, for one receiving server.
 
     For Python signers (the gateway service). ``private_key`` is a P-256 private key or its
-    PEM text. Sign one statement per HTTP request: each can be used once.
+    PEM text. Sign one statement per HTTP request: each can be used once. ``kind`` is
+    ``customer`` for a person outside Beta, or None.
     """
+    if kind not in (None, CUSTOMER_KIND):
+        raise ValueError(f"kind must be {CUSTOMER_KIND!r} or None")
     if not isinstance(kid, str) or not 1 <= len(kid) <= _MAX_ID_CHARS:
         raise ValueError("kid must be 1 to 128 characters")
     if not 0 < lifetime <= STATEMENT_MAX_LIFETIME_SECONDS:
@@ -289,6 +362,8 @@ def sign_statement(
         "exp": issued + lifetime,
         "jti": jti or secrets.token_urlsafe(16),
     }
+    if kind is not None:
+        claims[KIND_CLAIM] = kind
     return jwt.encode(claims, private_key, algorithm=STATEMENT_ALGORITHM, headers={"kid": kid})
 
 
