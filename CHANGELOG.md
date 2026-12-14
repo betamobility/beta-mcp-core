@@ -13,7 +13,12 @@
 - `sign_statement(..., kind="customer")` signs a customer statement; any other kind is
   refused. `read_statement()` returns a `Statement` with `email` and `kind`;
   `verify_statement()` and `GatewayDoor.email()` still return the email and take
-  `allow_customer`. `GatewayDoor` takes `allow_customer` and gains `statement()`.
+  `allow_customer`. `GatewayDoor` takes `allow_customer` and gains `statement()`. Both
+  `read_statement` and `Statement` are exported from `beta_mcp_core`.
+- A statement carrying any `kind` claim is now refused unless that kind is `customer` and
+  the server opted in. v0.9.0 ignored the claim. No current signer sets it, and the gateway
+  must not sign customer statements for any server still on v0.9.0, which would read such a
+  statement as an ordinary Beta person when its address is in the allowed domain.
 - `AccessIdentity.customer` and `client_kind == "customer"` from `get_caller_identity()`
   tell customer callers apart, so the audit line records them as customers.
 

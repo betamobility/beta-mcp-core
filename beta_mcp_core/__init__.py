@@ -16,9 +16,11 @@ from beta_mcp_core.db import close_pool, create_pool, parse_pooler_dsn
 from beta_mcp_core.gateway import (
     GatewayDoor,
     ReplayCache,
+    Statement,
     StatementError,
     StatementStale,
     load_statement_keys,
+    read_statement,
     sign_statement,
     verify_statement,
 )
@@ -38,6 +40,7 @@ __all__ = [
     "McpBaseSettings",
     "McpPathAliasMiddleware",
     "ReplayCache",
+    "Statement",
     "StatementError",
     "StatementStale",
     "apply_beta_branding",
@@ -52,6 +55,7 @@ __all__ = [
     "load_statement_keys",
     "normalize_mcp_paths",
     "parse_pooler_dsn",
+    "read_statement",
     "register_feedback_tool",
     "resolve_identity",
     "run",

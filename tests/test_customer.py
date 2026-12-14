@@ -97,7 +97,8 @@ def test_an_unknown_kind_is_refused(signer, kind):
 
 
 @pytest.mark.parametrize("email", ["", "no-at-sign", "two@@ruter.no", "@ruter.no", "ana@",
-                                   "ana@localhost", "a na@ruter.no"])
+                                   "ana@localhost", "a na@ruter.no", "ana@.no", "ana@...",
+                                   "a" * 250 + "@ruter.no"])
 def test_a_customer_statement_still_needs_a_usable_address(signer, email):
     with pytest.raises(StatementError):
         read(signer.sign(email, kind="customer"), signer, allow_customer=True)
@@ -208,6 +209,35 @@ def test_a_customer_application_token_is_refused_without_the_opt_in(rsa_key, sig
     response = TestClient(middleware(rsa_key, signer)).get(
         "/mcp", headers={"Cf-Access-Jwt-Assertion": assertion(rsa_key, aud=CUSTOMER_AUD)})
     assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+
+
+def test_a_token_for_both_applications_keeps_the_staff_rules(rsa_key, signer):
+    client = TestClient(middleware(rsa_key, signer, customer_aud=True))
+    both = jwt.encode(dict(iss=f"https://{TEAM}", aud=[CUSTOMER_AUD, AUD], sub="human-id",
+                           email=CUSTOMER, iat=int(time.time()), exp=int(time.time()) + 300),
+                      rsa_key, algorithm="RS256", headers={"kid": "one"})
+    response = client.get("/mcp", headers={"Cf-Access-Jwt-Assertion": both})
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+
+
+@pytest.mark.parametrize("token", ["not-a-jwt", "a.b.c"])
+def test_an_unreadable_token_is_refused_with_a_customer_application(rsa_key, signer, token):
+    response = TestClient(middleware(rsa_key, signer, customer_aud=True)).get(
+        "/mcp", headers={"Cf-Access-Jwt-Assertion": token})
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+
+
+def test_the_middleware_refuses_a_customer_audience_equal_to_its_own(rsa_key):
+    with pytest.raises(ValueError):
+        AccessMiddleware(Starlette(), verifier=verifier(rsa_key, AUD),
+                         allowed_domain="betamobility.io",
+                         customer_verifier=verifier(rsa_key, AUD))
+
+
+def test_the_package_exports_the_statement_reader():
+    import beta_mcp_core
+    assert beta_mcp_core.read_statement is read_statement
+    assert beta_mcp_core.Statement.__name__ == "Statement"
 
 
 def test_staff_tokens_keep_working_beside_the_customer_application(rsa_key, signer):
